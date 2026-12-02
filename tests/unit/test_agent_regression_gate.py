@@ -38,6 +38,10 @@ def case(outcome: str = "passed", kind: str = "") -> dict[str, str]:
     return {"outcome": outcome, "type": kind}
 
 
+# A fixed day inside every fixture's validity window, so no test depends on the date it runs.
+TODAY = date(2026, 6, 1)
+
+
 def baseline() -> tuple[dict, dict]:
     candidate = {
         "tests.unit.test_core::test_a": case(),
@@ -51,7 +55,7 @@ def baseline() -> tuple[dict, dict]:
 
 
 def run(candidate: dict, anchor: dict, manifest: dict | None = None) -> list[str]:
-    return gate.evaluate(candidate, anchor, manifest or MANIFEST, MODULES)[0]
+    return gate.evaluate(candidate, anchor, manifest or MANIFEST, MODULES, today=TODAY)[0]
 
 
 def test_the_expected_baseline_qualifies() -> None:
@@ -134,7 +138,7 @@ def test_a_manifest_entry_needs_a_cause_and_a_reason() -> None:
 def test_a_fixed_baseline_entry_is_reported_but_never_excuses_anything() -> None:
     candidate, anchor = baseline()
     candidate["tests.unit.test_other::test_known"] = case()
-    problems, notes = gate.evaluate(candidate, anchor, MANIFEST, MODULES)
+    problems, notes = gate.evaluate(candidate, anchor, MANIFEST, MODULES, today=TODAY)
     assert problems == []
     assert notes == ["stale_baseline_entry_now_not_failing:tests.unit.test_other::test_known"]
 
@@ -223,7 +227,9 @@ def test_a_teardown_failure_cannot_hide_a_changed_call_failure(tmp_path: Path) -
     manifest["allowed_unexecuted_modules"] = []
     manifest["core_modules"] = []
     manifest["minimum_cases"] = 1
-    problems, _ = gate.evaluate(candidate, anchor, manifest, {candidate_id.split("::")[0]})
+    problems, _ = gate.evaluate(
+        candidate, anchor, manifest, {candidate_id.split("::")[0]}, today=TODAY
+    )
     assert problems == [
         f"failure_changed_from_anchor:{candidate_id}:AssertionError->AssertionError+RuntimeError"
     ]
@@ -244,7 +250,7 @@ def test_an_expired_entry_blocks_even_when_the_test_now_passes() -> None:
     candidate["tests.unit.test_other::test_known"] = case()
     manifest = copy.deepcopy(MANIFEST)
     manifest["known_failures"][0]["expires"] = "2026-01-01"
-    problems, notes = gate.evaluate(candidate, anchor, manifest, MODULES, today=date(2026, 6, 1))
+    problems, notes = gate.evaluate(candidate, anchor, manifest, MODULES, today=TODAY)
     assert problems == ["manifest_entry_expired:tests.unit.test_other::test_known"]
     assert notes == ["stale_baseline_entry_now_not_failing:tests.unit.test_other::test_known"]
 
@@ -257,7 +263,7 @@ def test_a_known_failure_without_a_valid_expiry_is_blocked() -> None:
             del manifest["known_failures"][0]["expires"]
         else:
             manifest["known_failures"][0]["expires"] = bad
-        problems = gate.evaluate(candidate, anchor, manifest, MODULES, today=date(2026, 6, 1))[0]
+        problems = gate.evaluate(candidate, anchor, manifest, MODULES, today=TODAY)[0]
         assert problems == ["manifest_entry_without_expiry:tests.unit.test_other::test_known"], bad
 
 
