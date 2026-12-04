@@ -24,6 +24,7 @@ from pals_agent.typed_number_theory_manifest import (
     load_typed_number_theory_manifest,
     validate_typed_number_theory_manifest,
 )
+from tests.unit.lean_toolchain_support import requires_lake
 
 ROOT = Path(__file__).resolve().parents[3]
 MANIFEST = ROOT / "docs/typed-number-theory-v1-authoring-manifest.proposal.json"
@@ -111,6 +112,7 @@ def test_number_theory_manifest_is_current_and_all_cards_use_actual_validator() 
         assert marker in WITNESS.read_text(encoding="utf-8")
 
 
+@requires_lake
 def test_number_theory_manifest_is_deterministic_generator_output(tmp_path: Path) -> None:
     output = tmp_path / "typed-number-theory.json"
     env = dict(os.environ)

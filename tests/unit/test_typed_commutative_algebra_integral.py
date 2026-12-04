@@ -29,6 +29,7 @@ from pals_agent.typed_commutative_algebra_integral_manifest import (
     validate_typed_commutative_algebra_integral_manifest,
 )
 from pals_agent.typed_math import validate_typed_math_openmath_xml
+from tests.unit.lean_toolchain_support import requires_lake
 
 ROOT = Path(__file__).resolve().parents[3]
 MANIFEST = ROOT / "docs/typed-commutative-algebra-integral-v1-sealed-manifest.proposal.json"
@@ -116,6 +117,7 @@ def test_integral_manifest_is_current_and_all_cards_use_actual_c14n() -> None:
         assert f"-- manifest card: {card['id']}" in witness
 
 
+@requires_lake
 def test_integral_manifest_generator_is_deterministic(tmp_path: Path) -> None:
     output = tmp_path / "typed-commalg-integral.json"
     environment = dict(os.environ)

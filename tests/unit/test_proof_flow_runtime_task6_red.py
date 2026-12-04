@@ -129,9 +129,27 @@ def test_database_boundary_scan_does_not_treat_boundary_documentation_as_access(
     )
 
 
-def _production_shell_lines() -> list[list[str]]:
+def _production_template() -> str:
+    """Read the production host template of the pals-infra repository, or skip when it is absent."""
     path = REPOSITORY.parent / "pals-infra/terraform/production/templates/host-user-data.sh.tftpl"
-    source = path.read_text().replace("\\\n", " ")
+    if not path.is_file():
+        pytest.skip("the pals-infra repository (production host template) is not checked out")
+    return path.read_text()
+
+
+def _parent_compose() -> str:
+    """Read the parent repository's e2e compose file, or skip when it has no `worker` service."""
+    path = REPOSITORY.parent / "docker-compose.e2e.yml"
+    if not path.is_file():
+        pytest.skip("the parent repository's docker-compose.e2e.yml is not checked out")
+    compose = path.read_text()
+    if "\n  worker:\n" not in compose:
+        pytest.skip("the checked-out parent docker-compose.e2e.yml has no `worker` service")
+    return compose
+
+
+def _production_shell_lines() -> list[list[str]]:
+    source = _production_template().replace("\\\n", " ")
     return [
         shlex.split(line)
         for line in source.splitlines()
@@ -169,12 +187,10 @@ def test_pfi_ag_006_production_worker_has_explicit_database_network_deny() -> No
 
 
 def test_pfi_ag_006_worker_environment_does_not_receive_database_credentials() -> None:
-    compose = (REPOSITORY.parent / "docker-compose.e2e.yml").read_text()
+    compose = _parent_compose()
     worker = _compose_service(compose, "worker")
     local_keys = re.findall(r"^      ([A-Z][A-Z0-9_]+):", worker, re.M)
-    template = (
-        REPOSITORY.parent / "pals-infra/terraform/production/templates/host-user-data.sh.tftpl"
-    ).read_text()
+    template = _production_template()
     before_worker_env = template.split(">/opt/pals/env/worker.env", 1)[0]
     assignments = before_worker_env.rsplit("printf '%s\\n'", 1)[-1]
     production_keys = re.findall(r"[\"']([A-Z][A-Z0-9_]+)=", assignments)
@@ -229,9 +245,7 @@ def test_pfi_ag_006_worker_has_no_host_profile_and_cannot_modify_session_mount()
         and words[words.index("-j") + 1] == "DROP"
     ]
     assert denied and commands.index(denied[0]) < commands.index(worker)
-    template = (
-        REPOSITORY.parent / "pals-infra/terraform/production/templates/host-user-data.sh.tftpl"
-    ).read_text()
+    template = _production_template()
     assignments = template.split(">/opt/pals/env/worker.env", 1)[0].rsplit("printf '%s\\n'", 1)[-1]
     assert "AWS_EC2_METADATA_DISABLED=true" in assignments
     assert "AWS_PROFILE=pals-worker" in assignments
@@ -242,7 +256,7 @@ def test_pfi_ag_006_worker_has_no_host_profile_and_cannot_modify_session_mount()
 
 
 def test_pfi_ag_006_local_overlay_uses_distinct_database_network_and_auth_guard() -> None:
-    compose = (REPOSITORY.parent / "docker-compose.e2e.yml").read_text()
+    compose = _parent_compose()
     postgres = _compose_service(compose, "postgres")
     assert "      database:" in postgres and "      e2e:" not in postgres
     for name in ("worker", "recipe-reviewer", "webfront", "verifier"):

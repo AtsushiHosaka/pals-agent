@@ -114,10 +114,24 @@ def test_nonlocal_context_is_rejected_before_privileged_operations(monkeypatch):
         boundary.start(["pals-agent", "worker"])
 
 
+def _parent_worker_service(root: Path) -> tuple[str, str]:
+    """Return the parent compose file's `worker` service and the whole file, or skip.
+
+    The parent repository is another repository: its compose file is absent, or has no
+    `worker` service, when only an older parent revision is checked out around this one.
+    """
+    path = root / "docker-compose.e2e.yml"
+    if not path.is_file():
+        pytest.skip("the parent repository's docker-compose.e2e.yml is not checked out")
+    compose = path.read_text()
+    if "\n  worker:\n" not in compose:
+        pytest.skip("the checked-out parent docker-compose.e2e.yml has no `worker` service")
+    return compose.split("\n  worker:\n", 1)[1].split("\n  recipe-reviewer:\n", 1)[0], compose
+
+
 def test_only_local_worker_service_gets_privileged_startup():
     root = Path(__file__).resolve().parents[3]
-    compose = (root / "docker-compose.e2e.yml").read_text()
-    worker = compose.split("\n  worker:\n", 1)[1].split("\n  recipe-reviewer:\n", 1)[0]
+    worker, compose = _parent_worker_service(root)
     rest = compose.replace(worker, "")
     assert 'user: "0:0"' in worker
     assert "cap_add: [NET_ADMIN, SETUID, SETGID, SETPCAP]" in worker
@@ -132,8 +146,7 @@ def test_only_local_worker_service_gets_privileged_startup():
 
 def test_healthcheck_keeps_pid_liveness_check_under_same_unprivileged_uid():
     root = Path(__file__).resolve().parents[3]
-    compose = (root / "docker-compose.e2e.yml").read_text()
-    worker = compose.split("\n  worker:\n", 1)[1].split("\n  recipe-reviewer:\n", 1)[0]
+    worker, _ = _parent_worker_service(root)
     health = worker.split("healthcheck:", 1)[1].split("read_only:", 1)[0]
     assert "test: [CMD, setpriv," in health
     for option in (
