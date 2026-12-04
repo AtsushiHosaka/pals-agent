@@ -55,7 +55,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: AtsushiHosaka/pals
-          ref: b6b101177e5ce650eb3d03adc5f64f17e0540d96
+          ref: 11fe8d108a8492668f37de4e3f861b28981f05be
           path: parent-fixture
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,7 +69,7 @@ jobs:
           EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
-          test "$(git -C .. rev-parse HEAD)" = b6b101177e5ce650eb3d03adc5f64f17e0540d96
+          test "$(git -C .. rev-parse HEAD)" = 11fe8d108a8492668f37de4e3f861b28981f05be
           test "$(git rev-parse "$RETAINED_VERIFIER_ANCHOR^{commit}")" = "$RETAINED_VERIFIER_ANCHOR"
           test "$(git cat-file commit "$RETAINED_VERIFIER_ANCHOR" | git hash-object -t commit --stdin)" = "$RETAINED_VERIFIER_ANCHOR"
           git merge-base --is-ancestor "$RETAINED_VERIFIER_ANCHOR" HEAD
