@@ -181,12 +181,6 @@
    "expires": "2026-12-31"
   },
   {
-   "id": "tests.unit.test_typed_local_catalog::test_ddl_only_defines_the_immutable_typed_schema",
-   "cause": "cross_repository_fixture_missing",
-   "reason": "The test reads files of another repository (pals-infra, pals-api, pals-scripts, or a compose service) that the pinned parent fixture does not contain; fails identically on the anchor.",
-   "expires": "2026-12-31"
-  },
-  {
    "id": "tests.unit.test_typed_multivariable_calculus::test_pinned_lean_witnesses_compile",
    "cause": "lean_toolchain_unavailable",
    "reason": "The test runs the pinned Lean/Lake/Mathlib toolchain, which this runner does not install; fails identically on the retained verifier anchor.",
@@ -1329,6 +1323,10 @@
   {
    "id": "tests.integration.test_general_recipe_stage_real::test_a_by_alternative_cannot_hide_the_side_goal_closers",
    "reason": "Needs the real pinned Lean/Lake/Mathlib workspace (general-Recipe request-path stage, model-free); not provided on this runner."
+  },
+  {
+   "id": "tests.unit.test_typed_local_catalog::test_ddl_only_defines_the_immutable_typed_schema",
+   "reason": "pals-scripts/typed-local-catalog-schema.sql is git-ignored by the parent repository (*.sql), so no checkout has it; the test runs where the local DDL exists."
   }
  ],
  "allowed_unexecuted_modules": [
