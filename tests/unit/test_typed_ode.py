@@ -24,6 +24,7 @@ from pals_agent.typed_ode_manifest import (
     TypedOdeManifestError,
     validate_typed_ode_manifest,
 )
+from tests.unit.lean_toolchain_support import requires_lake
 
 ROOT = Path(__file__).resolve().parents[3]
 MANIFEST = ROOT / "docs/typed-ode-v1-authoring-manifest.proposal.json"
@@ -208,6 +209,7 @@ def test_typed_ode_manifest_is_current_generator_output(tmp_path: Path) -> None:
     assert output.read_bytes() == MANIFEST.read_bytes()
 
 
+@requires_lake
 def test_typed_ode_lean_witnesses_compile_in_the_pinned_workspace() -> None:
     completed = subprocess.run(
         ["lake", "env", "lean", "../../docs/typed-ode-v1-authoring-witnesses.lean"],

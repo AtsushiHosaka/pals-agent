@@ -23,6 +23,7 @@ from pals_agent.typed_commutative_algebra_manifest import (
     validate_typed_commutative_algebra_manifest,
 )
 from pals_agent.typed_math import validate_typed_math_openmath_xml
+from tests.unit.lean_toolchain_support import requires_lake
 
 ROOT = Path(__file__).resolve().parents[3]
 MANIFEST = ROOT / "docs/typed-commutative-algebra-v1-authoring-manifest.proposal.json"
@@ -120,6 +121,7 @@ def test_commutative_algebra_manifest_is_current_and_all_cards_use_actual_valida
         assert marker in WITNESS.read_text(encoding="utf-8")
 
 
+@requires_lake
 def test_commutative_algebra_manifest_is_deterministic_generator_output(tmp_path: Path) -> None:
     output = tmp_path / "typed-commutative-algebra.json"
     completed = subprocess.run(
