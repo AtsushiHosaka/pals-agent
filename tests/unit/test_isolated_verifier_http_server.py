@@ -104,6 +104,10 @@ def tls_contexts() -> Iterator[tuple[ssl.SSLContext, ssl.SSLContext, ssl.SSLCont
         )
 
 
+# Upper bound for connection slots to fill or drain; polls return as soon as the state is reached.
+_CAPACITY_SETTLE_SECONDS = 10
+
+
 @contextmanager
 def _running_server(
     server_context: ssl.SSLContext,
@@ -239,19 +243,30 @@ def test_connection_capacity_is_bounded_and_recovered(
     server_context, client_context, _, client_spki_sha256 = tls_contexts
     with _running_server(
         server_context, client_spki_sha256, StubVerifier(_success()),
-        handshake_timeout_seconds=2,
+        # Idle peers must outlive the slowest allowed fill, so the slots stay full while the excess
+        # connection is probed; closing the peers frees them at once (EOF), not via this timeout.
+        handshake_timeout_seconds=3 * _CAPACITY_SETTLE_SECONDS,
     ) as server:
         with ExitStack() as peers:
             for _ in range(16):
-                peers.enter_context(socket.create_connection(("127.0.0.1", 18117), timeout=2))
-            deadline = monotonic() + 1
+                peers.enter_context(socket.create_connection(
+                    ("127.0.0.1", 18117), timeout=_CAPACITY_SETTLE_SECONDS,
+                ))
+            # The listen backlog is small (socketserver default 5). When the accept thread is
+            # starved (CI runs several xdist workers on a small VM) the kernel drops the
+            # overflowing SYNs and the client retransmits them only after ~1 s, so 16 peers can
+            # take just over one second to be registered. Poll with a generous bound; the loop
+            # ends as soon as all 16 are in.
+            deadline = monotonic() + _CAPACITY_SETTLE_SECONDS
             while len(server._connection_threads) != 16 and monotonic() < deadline:
                 sleep(0.01)
             assert len(server._connection_threads) == 16
-            with socket.create_connection(("127.0.0.1", 18117), timeout=1) as excess:
+            with socket.create_connection(
+                ("127.0.0.1", 18117), timeout=_CAPACITY_SETTLE_SECONDS,
+            ) as excess:
                 assert excess.recv(1) == b""
             assert len(server._connection_threads) == 16
-        deadline = monotonic() + 1
+        deadline = monotonic() + _CAPACITY_SETTLE_SECONDS
         while server._connection_threads and monotonic() < deadline:
             sleep(0.01)
         assert not server._connection_threads
