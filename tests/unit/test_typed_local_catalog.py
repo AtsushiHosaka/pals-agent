@@ -967,6 +967,10 @@ def test_prepared_sql_rejects_wrong_embedding_dimension_and_count() -> None:
 
 
 def test_ddl_only_defines_the_immutable_typed_schema() -> None:
+    # The DDL is a local-only parent file: the parent's .gitignore (`*.sql`) keeps it out of every
+    # commit, so no checkout (CI included) has it. Check it where it exists; elsewhere skip, listed.
+    if not DDL.is_file():
+        pytest.skip("local-only typed catalog DDL is git-ignored by the parent repository")
     ddl = DDL.read_text(encoding="utf-8")
 
     assert f"CREATE SCHEMA {TYPED_CATALOG_SCHEMA}" in ddl
