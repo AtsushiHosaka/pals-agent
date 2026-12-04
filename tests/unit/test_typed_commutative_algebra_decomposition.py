@@ -25,6 +25,7 @@ from pals_agent.typed_commutative_algebra_decomposition_manifest import (
     load_typed_commutative_algebra_decomposition_manifest,
     validate_typed_commutative_algebra_decomposition_manifest,
 )
+from tests.unit.lean_toolchain_support import requires_lake
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 MANIFEST = (
@@ -174,6 +175,7 @@ def test_manifest_rejects_resealed_c14n_registry_and_lean_evidence_staleness() -
         )
 
 
+@requires_lake
 def test_generator_reseals_c14n_and_runs_pinned_lean_bundle(tmp_path: Path) -> None:
     output = tmp_path / "decomposition-manifest.json"
     result = subprocess.run(

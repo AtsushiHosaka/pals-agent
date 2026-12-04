@@ -18,6 +18,7 @@ from pals_agent.typed_multivariable_calculus import (
     validate_typed_multivariable_calculus_openmath_xml,
 )
 from pals_agent.typed_real_analysis import validate_typed_real_analysis_openmath_xml
+from tests.unit.lean_toolchain_support import requires_lake
 
 _ROOT = Path(__file__).resolve().parents[3]
 _MANIFEST = _ROOT / "docs" / "typed-multivariable-calculus-v1-sealed-manifest.proposal.json"
@@ -124,6 +125,7 @@ def test_generator_is_stale_if_checked_manifest_or_evidence_changes(tmp_path: Pa
     assert output.read_bytes() == _MANIFEST.read_bytes()
 
 
+@requires_lake
 def test_pinned_lean_witnesses_compile() -> None:
     result = subprocess.run(
         ["lake", "env", "lean", "../../docs/typed-multivariable-calculus-v1-authoring-witnesses.lean"],
