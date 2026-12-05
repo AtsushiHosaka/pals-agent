@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from itertools import groupby
 from pathlib import Path
 from typing import Any
@@ -100,9 +101,11 @@ def _goal_target(goals: list[str]) -> str:
     return goal.partition("\n⊢")[2].strip()
 
 
-def _display_inference(inference: dict[str, Any]) -> dict[str, Any]:
+def _display_inference(inference: dict[str, Any], *, imported_names_only: bool) -> dict[str, Any]:
     evidence = {key: value for key, value in inference.items() if key != "ruleDoc"}
     if inference.get("ruleKind") != "declaration":
+        return evidence
+    if imported_names_only and inference.get("ruleOrigin") != "imported":
         return evidence
     if name := _DECLARATION_NAMES.get(inference["rule"]):
         return {**evidence, "displayName": name, "displayNameSource": "catalog"}
@@ -213,7 +216,7 @@ def _step_explanation(
     return wording, status
 
 
-def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
+def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> dict[str, Any]:
     """Bind the Lean trace and its English rendering to the extracted source bytes."""
     source = raw["sourceText"].encode("utf-8")
     explanations = {"proof": "Proof outline"}
@@ -228,7 +231,11 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Invalid source span for {node_id}")
         code = source[start:end].decode("utf-8")
         kind = _kind(node["kind"])
-        inference = _display_inference(node["inference"]) if "inference" in node else None
+        inference = (
+            _display_inference(node["inference"], imported_names_only=imported_names_only)
+            if "inference" in node
+            else None
+        )
         wording, status = _step_explanation(kind, node, inference)
         has_gaps = has_gaps or status == "opaque"
         explanations[node_id] = wording
@@ -364,31 +371,106 @@ def render_text(trace: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _extract_trace(
+    lean: str,
+    source: Path,
+    theorem: str,
+    *,
+    lake: str | None = None,
+    cwd: Path | None = None,
+    imported_names_only: bool = False,
+) -> dict[str, Any]:
+    launcher = [lake, "env"] if lake else []
+    prefix = subprocess.run(
+        [*launcher, lean, "--print-prefix"],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+    ).stdout.strip()
+    result = subprocess.run(
+        [*launcher, lean, "--run", str(_EXTRACTOR), str(source), theorem],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+        env={**os.environ, "LEAN_SYSROOT": prefix},
+    )
+    return build_trace(json.loads(result.stdout), imported_names_only=imported_names_only)
+
+
+def _export_verified_artifact(args: argparse.Namespace) -> dict[str, Any]:
+    # This CLI is for trusted local benchmarks. Live jobs must extract inside their verifier.
+    from pals_agent.lean import LeanVerifier
+    from pals_agent.lean_profiles import resolve_profile
+    from pals_agent.lean_source_policy import with_auditable_examples
+    from pals_agent.proof_trace_artifact import build_proof_trace_artifact
+
+    source_path = args.source.resolve()
+    source = source_path.read_bytes()
+    text = source.decode("utf-8")
+    if with_auditable_examples(text) != text:
+        raise ValueError("Artifact export does not support rewritten anonymous examples")
+    workspace = args.workspace.resolve()
+    profile = resolve_profile(args.profile)
+    profile.validate_workspace(workspace)
+    manifest_path = workspace / "lake-manifest.json"
+    manifest = manifest_path.read_bytes()
+    verification = LeanVerifier(
+        lean_binary=args.lean,
+        lake_binary=args.lake,
+        project_dir=workspace,
+        library_profile=profile,
+        child_path=os.environ.get("PATH", os.defpath),
+        elan_home=os.environ.get("ELAN_HOME", str(Path.home() / ".elan")),
+        scratch_dir=Path(tempfile.gettempdir()).resolve(),
+    ).verify(text)
+    if not verification.success:
+        reasons = ", ".join(item.code or item.severity for item in verification.diagnostics)
+        raise ValueError(f"Lean verification rejected the source ({reasons})")
+    with tempfile.TemporaryDirectory(prefix="pals-proof-trace-") as directory:
+        snapshot = Path(directory) / "Main.lean"
+        snapshot.write_bytes(source)
+        trace = _extract_trace(
+            args.lean,
+            snapshot,
+            args.theorem,
+            lake=args.lake,
+            cwd=workspace,
+            imported_names_only=True,
+        )
+    profile.validate_workspace(workspace)
+    if manifest_path.read_bytes() != manifest:
+        raise ValueError("Workspace manifest changed during proof trace extraction")
+    return build_proof_trace_artifact(
+        trace,
+        source=source,
+        theorem=args.theorem,
+        profile=profile,
+        workspace_manifest_sha256=hashlib.sha256(manifest).hexdigest(),
+        verification=verification,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Trusted local Lean source file")
     parser.add_argument("theorem", help="Fully qualified theorem name")
     parser.add_argument("--lean", default="lean", help="Lean executable; run in lake env if needed")
-    parser.add_argument("--format", choices=("html", "json", "text"), default="html")
+    parser.add_argument("--format", choices=("html", "json", "text", "artifact"), default="html")
+    parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="Pinned Lake workspace")
+    parser.add_argument("--profile", default="mathlib-4.32", help="Artifact verification profile")
+    parser.add_argument("--lake", default="lake", help="Lake executable for artifact verification")
     args = parser.parse_args(argv)
 
     try:
-        prefix = subprocess.run(
-            [args.lean, "--print-prefix"],
-            check=True,
-            capture_output=True,
-            encoding="utf-8",
-            timeout=30,
-        ).stdout.strip()
-        result = subprocess.run(
-            [args.lean, "--run", str(_EXTRACTOR), str(args.source.resolve()), args.theorem],
-            check=True,
-            capture_output=True,
-            encoding="utf-8",
-            timeout=120,
-            env={**os.environ, "LEAN_SYSROOT": prefix},
+        trace = (
+            _export_verified_artifact(args)
+            if args.format == "artifact"
+            else _extract_trace(args.lean, args.source.resolve(), args.theorem)
         )
-        trace = build_trace(json.loads(result.stdout))
     except subprocess.CalledProcessError as exc:
         print(exc.stderr or exc.stdout or str(exc), file=sys.stderr)
         return 1
@@ -396,7 +478,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Could not extract the Lean proof: {exc}", file=sys.stderr)
         return 1
 
-    if args.format == "json":
+    if args.format in {"artifact", "json"}:
         print(json.dumps(trace, ensure_ascii=False, indent=2))
     elif args.format == "text":
         sys.stdout.write(render_text(trace))
