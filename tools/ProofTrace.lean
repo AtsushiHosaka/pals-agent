@@ -127,9 +127,19 @@ private def proofInference (assignment conclusion : Expr)
         else pure []
       pure (localDecl.userName.toString, "local", assumption, claimFields ++ injectiveFields)
     | .const name _ => do
-      let ruleDoc? ← findDocString? (← getEnv) name
-      pure (name.toString, "declaration", false,
-        (ruleDoc?.map fun doc => [("ruleDoc", toJson doc)]).getD [])
+      let env ← getEnv
+      let ruleDoc? ← findDocString? env name
+      let originFields := match env.getModuleIdxFor? name with
+        | some idx =>
+          [("ruleOrigin", toJson "imported")] ++
+            (env.header.moduleNames[idx.toNat]?.map fun moduleName =>
+              [("ruleModule", toJson moduleName.toString)]).getD []
+        | none =>
+          -- The frontend gives this source a synthetic module name. Report the input origin
+          -- without presenting that name as an importable module.
+          if (env.find? name).isSome then [("ruleOrigin", toJson "input")] else []
+      let docFields := (ruleDoc?.map fun doc => [("ruleDoc", toJson doc)]).getD []
+      pure (name.toString, "declaration", false, originFields ++ docFields)
     | _ => return none
   let mut premises := #[]
   let mut premiseGoals := #[]

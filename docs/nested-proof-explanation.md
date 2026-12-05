@@ -54,3 +54,28 @@ docstring does not supply a name. A local hypothesis with type
 `Function.Injective g` can still be rendered as “By injectivity of g.”
 
 The prototype has no API, persistence, or chat integration.
+
+## Source-bound artifact
+
+`--format artifact` exports `pals.proof-trace.v1` for trusted local proof files.
+Set `--workspace` to the installed Lake project and `--profile` to its PALS
+profile. For example, with the pinned Mathlib workspace available:
+
+```sh
+python -m pals_agent.nested_proof_explanation \
+  testdata/odd-power-strict-mono-recipe-v1/proofs/odd_power_strictly_increasing_sign_cases.lean \
+  odd_power_strictly_increasing_sign_cases \
+  --format artifact --workspace lean-workspace --profile mathlib-4.32
+```
+
+The command checks the workspace pins and runs PALS's Lean verifier on the
+input bytes. It then extracts a trace from a snapshot of those bytes and
+validates each source span and proof-step reference. The original source is
+stored once. A step carries its text, nested steps, dependency IDs and a
+half-open UTF-8 byte span into that source. Imported rule references can carry
+the actual Lean module. The verification block records the profile, library
+pins and trust measurements this verifier actually recorded. A null trust
+record represents missing measurement.
+
+The command binds a local result. A live response requires matching the
+accepted verification record and source digest inside the deployed boundary.
