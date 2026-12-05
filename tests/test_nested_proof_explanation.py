@@ -271,7 +271,7 @@ def test_real_lean_extraction_preserves_proof_structure(tmp_path: Path, native_l
     assert inner_use["dependsOn"] == [inner["id"]]
     assert outer_use["dependsOn"] == [outer["id"]]
     assert outer["detailStatus"] == "described"
-    assert "claim" in trace["explanations"][outer["id"]]
+    assert trace["explanations"][inner["id"]] == "Proof that bound < bound + 1"
 
 
 def test_real_lean_cli_renders_opaque_automation(tmp_path: Path, native_lean: str) -> None:
@@ -442,6 +442,7 @@ def test_real_lean_explains_assumptions_within_scope(tmp_path: Path, native_lean
     assert "obtain R x" in explanations[conclusion["id"]]
     rendered = render_html(trace)
     assert all(escape(sentence) in rendered for sentence in trace["preamble"])
+    assert f'<details id="{bridge["id"]}"><summary>Proof that Q x → R x</summary>' in rendered
     text = _run_cli(source, "compose_predicate_implications", "text", native_lean)
     assert preamble == text.splitlines()[0]
     assert "  " + explanations[scoped_intro["id"]] in text.splitlines()

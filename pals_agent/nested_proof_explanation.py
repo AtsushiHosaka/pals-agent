@@ -195,7 +195,7 @@ def _step_explanation(
             return wording, "opaque"
     if kind == "have" and len(claims) == 1:
         if node["children"]:
-            return f"Establish the intermediate claim {claims[0]}.", "described"
+            return f"Proof that {claims[0]}", "described"
         return f"Establish the intermediate claim {claims[0]} (see Lean evidence).", "opaque"
     if kind in {"intro", "intros"} and node.get("introducedBinders"):
         return " ".join(_binder_sentences(node["introducedBinders"])), "described"
