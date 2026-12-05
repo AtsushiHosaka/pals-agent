@@ -196,6 +196,7 @@ _LEAN_COMPILE_CODES: Final = frozenset({
     "lean.disallowed_syntax_quotation", "lean.disallowed_placeholder", "lean.disallowed_option",
     "lean.disallowed_native_evaluation", "lean.disallowed_interactive_command",
     "lean.disallowed_axiom", "lean.disallowed_ambiguous_lexing",
+    "lean.disallowed_reserved_name",
     "pals.target_declaration_invalid", "pals.scheme_statement_weakened",
     "pals.scheme_candidate_incomplete",
     # A profile's statement-origin check rejected a constant from an unreviewed library: a verdict
