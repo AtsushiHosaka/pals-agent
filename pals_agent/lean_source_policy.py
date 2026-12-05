@@ -26,6 +26,9 @@ _IDENTIFIER_LETTER = (
 )
 _WORD_START = rf"(?<![{_IDENTIFIER_LETTER}])"
 _WORD_END = rf"(?![{_IDENTIFIER_LETTER}0-9'!?])"
+# Where a structure field or configuration item is written: `{ f :=`, `, f :=`, `(f :=`,
+# `with f :=` or a line of its own (`where` and newline-separated fields).
+_FIELD_POSITION = r"(?:(?<=[{(,])|(?<=\bwith)|(?m:^))\s*"
 _NATIVE_EVALUATION = re.compile(
     _WORD_START
     + r"(native_decide|nativeDecide|bv_decide|bv_check|ofReduceBool|ofReduceNat|reduceBool"
@@ -33,18 +36,22 @@ _NATIVE_EVALUATION = re.compile(
     + _WORD_END
     + r"|(\+native)"
     + _WORD_END
+    # Any value: `Bool.true`, `!false` or a definition turns native evaluation on as well.
     + "|"
-    + _WORD_START
-    + r"(native\s*:=\s*true)"
+    + _FIELD_POSITION
+    + r"(«?native»?\s*:=)"
 )
 _METAPROGRAMMING = re.compile(
     _WORD_START
-    + r"(run_cmd|run_elab|run_meta|run_tac|run_conv|by_elab|elab|elab_rules|elab_stx_quot"
+    + r"(run_cmd|run_elab|run_meta|run_tac|run_conv|by_elab|run_tacq|by_elabq|elab|elab_rules"
+    r"|elab_stx_quot"
     r"|term_elab|command_elab|tactic_elab|macro|macro_rules|syntax|mixfix|notation|notation3"
     r"|infix|infixl|infixr|binder_predicate|initialize|builtin_\w+|declare_\w+|register_\w+"
     r"|grind_propagator|eval_expr|def_eval_config_item|init_quot|include_str"
     r"|add_aesop_rules|erase_aesop_rules|compile_def|compile_inductive|lrat_proof|from_lrat"
     r"|polyrith|cadical|sudo|unlock_limits|implemented_by|extern|csimp|unsafe\w*"
+    # Tactics that compile and run a term or instance the candidate may define (pals#551 H4).
+    r"|success_if_fail_with_msg|pi_lower_bound|pi_upper_bound|plausible|slim_check"
     r"|IO|EIO|BaseIO|EST|Lean\.Elab|Lean\.Meta|Lean\.Parser"
     r"|(?:open|export)\s+private)"
     + _WORD_END
@@ -114,6 +121,19 @@ _ALLOWED_OPTIONS = frozenset(
     }
 )
 _ALLOWED_OPTION_PREFIXES = ("backward.", "linter.", "pp.")
+# Linarith configuration fields of a monadic type: their compiled values run as Meta code.
+_COMPILED_CONFIG_FIELD = re.compile(
+    _FIELD_POSITION + r"«?(oracle|preprocessors|discharger)»?\s*:="
+)
+# `aesop` and `linarith` compile and run a whole configuration value, so it must be a literal.
+_CONFIG_ITEM = re.compile(r"\(\s*«?(config|simp_config)»?\s*:=")
+_LITERAL_FIELD = r"[A-Za-z_]\w*\s*:=\s*(?:true|false|\d+)\s*"
+_LITERAL_CONFIG = re.compile(
+    rf"\s*\{{\s*(?:{_LITERAL_FIELD}(?:,\s*{_LITERAL_FIELD})*,?\s*)?\}}\s*"
+)
+# The audit leaves the value of a `pals_audit_*` definition unchecked because it names the
+# source's `example`s; a candidate that takes such a name could hide one (pals#551 H1).
+RESERVED_NAME_PREFIX = "pals_audit_"
 _AESOP = re.compile(_WORD_START + r"aesop\w*\??(?![\w'])")
 _AESOP_ADD = re.compile(r"\s*add")
 _THEOREM_NAME_PART = r"(?:«[^»\n]*»|[^\s:({\[⦃.«»]+)"
@@ -195,7 +215,22 @@ def find_source_violation(source: str) -> SourceViolation | None:
         _attribute_violation(code, closing_brackets)
         or _option_violation(code)
         or _aesop_violation(code, closing_brackets)
+        or _configuration_violation(code, closing_brackets)
     )
+
+
+def reserved_name_violation(source: str) -> SourceViolation | None:
+    """Reject a candidate source that uses the name prefix the audit gives to its examples.
+
+    Apply it to what a candidate wrote, never to the audit's own rewrite of that source.
+    """
+    code = _lex(source)[0].replace("«", "").replace("»", "")
+    if RESERVED_NAME_PREFIX in code:
+        return SourceViolation(
+            "lean.disallowed_reserved_name",
+            f"Generated Lean code uses the reserved name prefix `{RESERVED_NAME_PREFIX}`.",
+        )
+    return None
 
 
 def declared_theorem_names(source: str) -> tuple[str, ...]:
@@ -561,4 +596,30 @@ def _aesop_violation(code: str, closing_brackets: dict[int, int]) -> SourceViola
                     "Generated Lean code adds an inline Aesop rule.",
                 )
             index = closing + 1
+    return None
+
+
+def _configuration_violation(
+    code: str, closing_brackets: dict[int, int]
+) -> SourceViolation | None:
+    """Reject tactic configuration that Lean or Mathlib would compile and run (pals#551 H4).
+
+    `aesop` and `linarith` evaluate `(config := …)` with compiled code, and Linarith's oracle,
+    preprocessors and discharger are Meta programs, so a value the candidate defines would run
+    during elaboration. Configuration values are therefore limited to `true`, `false` and numerals.
+    """
+    field = _COMPILED_CONFIG_FIELD.search(code)
+    if field is not None:
+        return SourceViolation(
+            "lean.disallowed_metaprogramming",
+            f"Generated Lean code sets the compiled configuration field `{field.group(1)}`.",
+        )
+    for match in _CONFIG_ITEM.finditer(code):
+        closing = closing_brackets.get(match.start())
+        if closing is None or _LITERAL_CONFIG.fullmatch(code, match.end(), closing) is None:
+            return SourceViolation(
+                "lean.disallowed_metaprogramming",
+                f"Generated Lean code passes a non-literal `{match.group(1)}` configuration; "
+                "write it as `{ field := true }` with only `true`, `false` or numerals.",
+            )
     return None

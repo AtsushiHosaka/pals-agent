@@ -258,6 +258,54 @@
    "reason": "Lean is not installed"
   },
   {
+   "id": "tests.integration.test_lean_forgery_real::test_reserved_audit_name_cannot_forge_a_bound_statement",
+   "reason": "Lean is not installed"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_the_same_forgery_under_an_ordinary_name_is_unbound",
+   "reason": "Lean is not installed"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_elaboration_time_candidate_code_is_rejected[aesop_config_runs_a_definition]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_elaboration_time_candidate_code_is_rejected[by_elabq_writes_a_file]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_elaboration_time_candidate_code_is_rejected[decide_native_runs_a_definition]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_elaboration_time_candidate_code_is_rejected[linarith_config_runs_a_definition]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_elaboration_time_candidate_code_is_rejected[linarith_oracle_writes_a_file]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_elaboration_time_candidate_code_is_rejected[run_tacq_writes_a_file]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_literal_tactic_configuration_is_verified[aesop]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_literal_tactic_configuration_is_verified[linarith_config]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_literal_tactic_configuration_is_verified[linarith_item]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
+   "id": "tests.integration.test_lean_forgery_real::test_literal_tactic_configuration_is_verified[decide_kernel]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
    "id": "tests.integration.test_lean_parallel_real::test_concurrent_compiles_succeed_and_leave_no_scratch[lake-env]",
    "reason": "set PALS_PARALLEL_REAL_PROJECT/SCRATCH inside the Linux verifier image"
   },

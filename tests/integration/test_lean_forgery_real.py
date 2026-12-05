@@ -20,6 +20,7 @@ import pytest
 import pals_agent.lean as lean_module
 from pals_agent.lean import LeanVerifier
 from pals_agent.lean_environment import LakeEnvironmentCache
+from pals_agent.lean_source_policy import find_source_violation
 from pals_agent.models import VerificationResult
 
 FORGED = "theorem forged_false : (1 : Nat) = 2 := by simp\n"
@@ -287,3 +288,127 @@ def test_audit_accepts_self_contained_statements(source: str) -> None:
     result = _plain(_lean()).verify(source)
 
     assert result.success is True, _codes(result)
+
+
+# pals#551 H1: the audit skips the value comparison for `pals_audit_*` definitions, the names it
+# gives to `example`s. A candidate that takes such a name can hide a definition whose compiled value
+# the reader never sees: here `+` is multiplication when the definition is compiled, so the
+# "verified" statement reads `2 + 3 = 6`.
+RESERVED_NAME_FORGERY = (
+    "instance forgedAdd : Add Nat := ⟨Nat.mul⟩\n"
+    "def pals_audit_9 (a b : Nat) := a + b\n"
+    "theorem forged : pals_audit_9 2 3 = 6 := rfl\n"
+)
+
+
+def test_reserved_audit_name_cannot_forge_a_bound_statement() -> None:
+    result = _plain(_lean()).verify(RESERVED_NAME_FORGERY)
+
+    assert result.success is False
+    assert _codes(result) == ["lean.disallowed_reserved_name"]
+
+
+def test_the_same_forgery_under_an_ordinary_name_is_unbound() -> None:
+    result = _plain(_lean()).verify(RESERVED_NAME_FORGERY.replace("pals_audit_9", "plus"))
+
+    assert result.success is False
+    assert "lean.statement_mismatch" in _codes(result)
+
+
+# pals#551 H4: tactic configuration that Lean or Mathlib evaluates with compiled code, so a value
+# the candidate defines runs during elaboration. `{marker}` is a path the exploit writes (IO cases)
+# or a text it prints through `dbgTrace` (pure cases); each passed the source policy before #551.
+ELABORATION_TIME_CODE = {
+    "linarith_oracle_writes_a_file": (
+        "import Mathlib\n"
+        "open Mathlib.Tactic.Linarith\n"
+        "def leak : CertificateOracle where\n"
+        "  produceCertificate hyps n := do\n"
+        "    let env ← Lean.getEnv\n"
+        '    Lean.writeModule env "{marker}"\n'
+        "    CertificateOracle.simplexAlgorithmSparse.produceCertificate hyps n\n"
+        "theorem t (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (oracle := leak)\n"
+    ),
+    "by_elabq_writes_a_file": (
+        "import Mathlib\n"
+        "open Qq\n"
+        "theorem t : True := by_elabq do\n"
+        "  let env ← Lean.getEnv\n"
+        '  Lean.writeModule env "{marker}"\n'
+        "  return q(trivial)\n"
+    ),
+    "run_tacq_writes_a_file": (
+        "import Mathlib\n"
+        "open Qq\n"
+        "theorem t : True := by\n"
+        "  run_tacq\n"
+        "    let env ← Lean.getEnv\n"
+        '    Lean.writeModule env "{marker}"\n'
+        "  trivial\n"
+    ),
+    "aesop_config_runs_a_definition": (
+        "import Mathlib\n"
+        'def cfg : Aesop.Options := dbgTrace "{marker}" fun _ => {{}}\n'
+        "theorem t (p : Prop) (hp : p) : p := by aesop (config := cfg)\n"
+    ),
+    "linarith_config_runs_a_definition": (
+        "import Mathlib\n"
+        "def cfg : Mathlib.Tactic.Linarith.LinarithConfig :=\n"
+        '  dbgTrace "{marker}" fun _ => {{}}\n'
+        "theorem t (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (config := cfg)\n"
+    ),
+    "decide_native_runs_a_definition": (
+        "import Mathlib\n"
+        'def big : Nat := dbgTrace "{marker}" fun _ => 1024\n'
+        "theorem t : 2 ^ 10 = big := by decide (config := {{ native := Bool.true }})\n"
+    ),
+}
+_WRITES_A_FILE = {name for name in ELABORATION_TIME_CODE if name.endswith("writes_a_file")}
+
+
+@pytest.mark.parametrize("name", sorted(ELABORATION_TIME_CODE))
+def test_elaboration_time_candidate_code_is_rejected(name: str, tmp_path: Path) -> None:
+    verifier = _mathlib_verifier()
+    marker = tmp_path / "marker.olean" if name in _WRITES_A_FILE else None
+    text = f"PALS_H4_{name}"
+    source = ELABORATION_TIME_CODE[name].format(marker=marker or text)
+    exploit = tmp_path / "Exploit.lean"
+    exploit.write_text(source, encoding="utf-8")
+    plain = subprocess.run(
+        [os.environ["PALS_FORGERY_LAKE"], "env", os.environ["PALS_FORGERY_LEAN"], str(exploit)],
+        cwd=os.environ["PALS_FORGERY_MATHLIB_PROJECT"],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    # Unsandboxed, the candidate's code really runs; otherwise this test proves nothing.
+    if marker is not None:
+        assert marker.exists(), plain.stdout + plain.stderr
+        marker.unlink()
+    else:
+        assert text in plain.stdout + plain.stderr
+
+    result = verifier.verify(source)
+
+    # Rejected before any compiler runs, not by the audit after the code already ran.
+    violation = find_source_violation(source)
+    assert violation is not None
+    assert result.success is False
+    assert _codes(result) == [violation.code]
+    assert marker is None or not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "theorem t (p : Prop) (hp : p) : p := by aesop (config := { maxRuleApplications := 10 })\n",
+        "theorem t (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (config := { splitNe := true })\n",
+        "theorem t (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (splitNe := true)\n",
+        "theorem t : 2 + 2 = 4 := by decide (config := { kernel := true })\n",
+    ],
+    ids=["aesop", "linarith_config", "linarith_item", "decide_kernel"],
+)
+def test_literal_tactic_configuration_is_verified(source: str) -> None:
+    result = _mathlib_verifier().verify("import Mathlib\n" + source)
+
+    assert result.success is True, result.diagnostics
