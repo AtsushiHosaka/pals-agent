@@ -31,6 +31,21 @@ theorem sum_bound (a b : Nat) (h : a + b ≤ a) : b = 0 := by
   omega
 """
 
+_INJECTIVITY_PROOFS = """import Lean
+
+theorem composition_injective {α β γ : Type} (f : α → β) (g : β → γ)
+    (hf : Function.Injective f) (hg : Function.Injective g) :
+    Function.Injective (g ∘ f) := by
+  intro x y h
+  apply hf
+  apply hg
+  exact h
+
+theorem plain_implication {p q : Prop} (injective : p → q) (hp : p) : q := by
+  apply injective
+  exact hp
+"""
+
 
 def _span(source: str, excerpt: str) -> dict[str, int]:
     excerpt_bytes = excerpt.encode()
@@ -238,3 +253,37 @@ def test_real_lean_does_not_display_abandoned_alternatives(native_lean: str) -> 
     assert first["detailStatus"] == "opaque"
     assert first["children"] == []
     assert first["goalsAfter"] == []
+
+
+def test_real_lean_explains_the_two_injectivity_steps(tmp_path: Path, native_lean: str) -> None:
+    source = tmp_path / "Injectivity.lean"
+    source.write_text(_INJECTIVITY_PROOFS, encoding="utf-8")
+
+    trace = json.loads(_run_cli(source, "composition_injective", "json", native_lean))
+    explanations = trace["explanations"]
+    steps = {node["source"]: explanations[node["id"]] for node in _nodes(trace["root"])[1:]}
+
+    assert "By injectivity of f" in steps["apply hf"]
+    assert "x = y" in steps["apply hf"]
+    assert "f x = f y" in steps["apply hf"]
+    assert "By injectivity of g" in steps["apply hg"]
+    assert "f x = f y" in steps["apply hg"]
+    assert "g (f x) = g (f y)" in steps["apply hg"]
+    assert "By hypothesis" in steps["exact h"]
+    assert "g (f x) = g (f y)" in steps["exact h"]
+    assert all(
+        "Close the current goal with the given proof." not in summary
+        for summary in explanations.values()
+    )
+
+
+def test_real_lean_cannot_infer_injectivity_from_a_name(tmp_path: Path, native_lean: str) -> None:
+    source = tmp_path / "Implication.lean"
+    source.write_text(_INJECTIVITY_PROOFS, encoding="utf-8")
+
+    trace = json.loads(_run_cli(source, "plain_implication", "json", native_lean))
+    applied = next(
+        node for node in _nodes(trace["root"])[1:] if node["source"] == "apply injective"
+    )
+
+    assert "by injectivity" not in trace["explanations"][applied["id"]].casefold()

@@ -65,6 +65,52 @@ private def usedFacts (tactic : TacticInfo) (visible : Array FVarId) : Array FVa
         used := collectFVars used proof
   return visible.filter used.fvarSet.contains
 
+/-- Report the applied rule and its proof-valued arguments from Lean's goal assignment. -/
+private def inferenceEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Option Json) := do
+  let kind := tactic.stx.getKind
+  unless kind == ``Parser.Tactic.apply || kind == ``Parser.Tactic.exact do
+    return none
+  let some goal := tactic.goalsBefore.head? | return none
+  if (tactic.mctxBefore.getExprAssignmentCore? goal).isSome then
+    return none
+  let some target := tactic.mctxBefore.findDecl? goal | return none
+  let some assignment := tactic.mctxAfter.getExprAssignmentCore? goal | return none
+  { ctx with mctx := tactic.mctxAfter }.runMetaM target.lctx <|
+    withLCtx target.lctx target.localInstances do
+      try
+        let proof := (← instantiateMVars assignment).consumeMData
+        let args := proof.getAppArgs
+        let (rule, assumption, injectiveFunction?) ←
+          match proof.getAppFn.consumeMData with
+          | .fvar id => do
+            let localDecl ← id.getDecl
+            let ruleType := (← instantiateMVars localDecl.type).consumeMData
+            let assumption := args.isEmpty && (← isProp ruleType)
+            let injectiveFunction? :=
+              if !args.isEmpty && ruleType.isAppOfArity ``Function.Injective 3 then
+                some ruleType.appArg!
+              else none
+            pure (localDecl.userName.toString, assumption, injectiveFunction?)
+          | .const name _ => pure (name.toString, false, none)
+          | _ => return none
+        let mut premises := #[]
+        for arg in args do
+          let type ← instantiateMVars (← inferType arg)
+          if ← isProp type then
+            premises := premises.push (← ppExpr type).pretty
+        let conclusion ← ppExpr (← instantiateMVars target.type)
+        let fields := [
+          ("rule", toJson rule), ("conclusion", toJson conclusion.pretty),
+          ("premises", toJson premises), ("assumption", toJson assumption)
+        ]
+        let fields ← match injectiveFunction? with
+          | some fn => pure <| fields ++ [("injectiveFunction", toJson (← ppExpr fn).pretty)]
+          | none => pure fields
+        return some (Json.mkObj fields)
+      catch _ =>
+        -- Contexts containing unresolved or unavailable elaborator details can still show the goals.
+        return none
+
 private structure TacticNode where
   kind : Name
   span : Syntax.Range
@@ -140,8 +186,10 @@ private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
       pure <| after.filter fun id => !visible.contains id
     else pure #[]
     let claims ← introduced.mapM (factClaim ctx tactic.mctxAfter tactic.goalsAfter)
+    let inference ← inferenceEvidence ctx tactic
     let factsJson (facts : Array FVarId) : Json := toJson (facts.map (·.name.toString))
-    let fields := nodeFields source kind span goalsBefore goalsAfter children
+    let fields := nodeFields source kind span goalsBefore goalsAfter children ++
+      (inference.map fun evidence => [("inference", evidence)]).getD []
     return #[⟨kind, span, Json.mkObj <| fields ++ [
       ("introducedFacts", factsJson introduced),
       ("introducedClaims", toJson claims),

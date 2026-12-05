@@ -15,8 +15,8 @@ from typing import Any
 _EXTRACTOR = Path(__file__).resolve().parents[1] / "tools" / "ProofTrace.lean"
 
 _ENGLISH = {
-    "apply": "Apply a rule to the current goal.",
-    "assumption": "Use a hypothesis to close the goal.",
+    "apply": "Use the displayed rule.",
+    "assumption": "Use a hypothesis.",
     "byCases": "Split the proof into cases according to a proposition.",
     "byContra": "Argue by contradiction.",
     "calc": "Connect the displayed expressions with a chain of justified steps.",
@@ -26,7 +26,7 @@ _ENGLISH = {
     "cdot": "Prove this subgoal.",
     "constructor": "Use a constructor for the goal.",
     "contradiction": "Close this goal by contradiction.",
-    "exact": "Close the current goal with the given proof.",
+    "exact": "Use the displayed proof term.",
     "have": "Establish an intermediate claim.",
     "induction": "Prove the claim by induction.",
     "intro": "Introduce the next variable or hypothesis.",
@@ -87,19 +87,47 @@ def _goal_target(goals: list[str]) -> str:
     return goal.partition("\n⊢")[2].strip()
 
 
+def _inference_explanation(kind: str, inference: dict[str, Any], remaining_goal: str) -> str:
+    conclusion = inference["conclusion"]
+    premises = inference["premises"]
+    function = inference.get("injectiveFunction")
+    if function and len(premises) == 1:
+        premise = premises[0]
+        if kind == "apply":
+            return f"By injectivity of {function}, {premise} implies {conclusion}."
+        return f"By injectivity of {function}, we obtain {conclusion} from {premise}."
+    if inference.get("assumption"):
+        return f"By hypothesis, {conclusion}."
+    rule = inference.get("rule")
+    if kind == "apply" and rule and premises == [remaining_goal] and remaining_goal:
+        return f"By {rule}, to show {conclusion} it suffices to show {premises[0]}."
+    if kind == "exact" and rule:
+        return f"By {rule}, {conclusion}."
+    return ""
+
+
 def _step_explanation(kind: str, node: dict[str, Any]) -> tuple[str, str]:
     wording, status = _wording(kind)
     claims = node.get("introducedClaims", ())
     before = _goal_target(node["goalsBefore"])
     after = _goal_target(node["goalsAfter"])
+    if kind in {"apply", "exact", "assumption"} and node.get("inference"):
+        inference_text = _inference_explanation(kind, node["inference"], after)
+        if inference_text:
+            return inference_text, "described"
     if kind == "have" and len(claims) == 1:
         return f"Establish the intermediate claim {claims[0]}.", status
     if kind in {"case", "case'", "cdot"} and before:
         return f"In this branch, prove {before}.", status
     if kind in {"rwSeq", "rewriteSeq"} and before and after and before != after:
         return f"{wording} The remaining goal is {after}.", status
-    if kind in {"exact", "assumption", "rfl"} and before and not node["goalsAfter"]:
-        return f"{wording} This establishes {before}.", status
+    if before and not node["goalsAfter"]:
+        if kind == "exact":
+            return f"{before}.", status
+        if kind == "assumption":
+            return f"By hypothesis, {before}.", status
+        if kind == "rfl":
+            return f"By reflexivity, {before}.", status
     return wording, status
 
 
@@ -131,7 +159,7 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
         for fact in node.get("introducedFacts", ()):
             fact_nodes.setdefault(fact, node_id)
 
-        return {
+        step = {
             "id": node_id,
             "kind": kind,
             "span": {"start": start, "end": end},
@@ -142,6 +170,9 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
             "dependsOn": dependencies,
             "detailStatus": status,
         }
+        if "inference" in node:
+            step["inference"] = node["inference"]
+        return step
 
     nodes = raw["nodes"]
     if not nodes and raw.get("term"):

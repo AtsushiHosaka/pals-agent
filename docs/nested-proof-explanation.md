@@ -31,4 +31,9 @@ their internal argument. A term proof without tactics is exposed as a single
 proof term. The JSON includes the theorem's recorded axiom dependencies.
 The trace is partial: missing dependency links do not imply independence.
 
+For supported applications, the trace can include the rule and propositions
+taken from Lean's assigned proof term. For example, a local hypothesis with
+type `Function.Injective g` can be rendered as “By injectivity of g.” A variable
+name on its own does not establish the mathematical reason for a step.
+
 The prototype has no API, persistence, or chat integration.
