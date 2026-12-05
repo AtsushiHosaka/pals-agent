@@ -12,7 +12,8 @@ python -m pals_agent.nested_proof_explanation \
   PalsProofFixtures.compositionReflectsEquality > /tmp/pals-proof.html
 ```
 
-Open the resulting HTML locally. Use `--format json` to inspect the data or
+Open the resulting HTML locally. Use `--format text` to read the English proof
+with its nested blocks, `--format json` to inspect the data, or
 `--lean /path/to/lean` to select the executable. For a file that imports a Lake
 dependency, run the command from that package's `lake env` and make the
 checked-out Python package importable. The bundled example uses Lean core and
@@ -30,6 +31,13 @@ or automated tactics can still expose this evidence without reconstructing
 their internal argument. A term proof without tactics is exposed as a single
 proof term. The JSON includes the theorem's recorded axiom dependencies.
 The trace is partial: missing dependency links do not imply independence.
+
+The proof starts with the theorem's parameters, hypotheses, and conclusion
+when Lean exposes the declaration context. An introduction adds variables and
+hypotheses at its actual position in the proof. For supported applications of
+local hypotheses, the English includes the hypothesis used as well as the
+instantiated arguments. The viewer marks an exposition as partial when a step
+requires reading Lean evidence.
 
 For supported applications, the trace can include the rule and propositions
 taken from Lean's assigned proof term. A completed inference can display its

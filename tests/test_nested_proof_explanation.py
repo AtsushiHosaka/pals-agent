@@ -77,6 +77,18 @@ theorem transport_using_documented_lemma {α : Type} {P : α → Prop} {x y : α
   exact documented_transport hxy hx
 """
 
+_ASSUMPTION_CHAIN = """
+theorem compose_predicate_implications {α : Type} (P Q R : α → Prop)
+    (hPQ : ∀ x, P x → Q x) (hQR : ∀ x, Q x → R x) :
+    ∀ x, P x → R x := by
+  intro x hx
+  have bridge : Q x → R x := by
+    intro hq
+    exact hQR x hq
+  have hqx : Q x := hPQ x hx
+  exact bridge hqx
+"""
+
 
 def _span(source: str, excerpt: str) -> dict[str, int]:
     excerpt_bytes = excerpt.encode()
@@ -269,12 +281,15 @@ def test_real_lean_cli_renders_opaque_automation(tmp_path: Path, native_lean: st
     trace = json.loads(_run_cli(source, "sum_bound", "json", native_lean))
     automation = next(node for node in _nodes(trace["root"])[1:] if node["source"] == "omega")
     assert automation["detailStatus"] == "opaque"
+    assert trace["expositionStatus"] == "partial"
+    assert "automated Lean tactic" in trace["explanations"][automation["id"]]
 
     rendered = _run_cli(source, "sum_bound", "html", native_lean)
     assert "<details" in rendered
     assert "<summary" in rendered
     assert "sum_bound" in rendered
     assert "omega" in rendered
+    assert "Some steps are available only as Lean evidence." in rendered
 
 
 def test_real_lean_does_not_display_abandoned_alternatives(native_lean: str) -> None:
@@ -387,3 +402,69 @@ def test_real_lean_displays_a_curated_rule_name(tmp_path: Path, native_lean: str
     summary = trace["explanations"][step["id"]]
     assert "We obtain p ∨ ¬p" in summary
     assert "Law of excluded middle" in summary
+
+
+def test_real_lean_explains_assumptions_within_scope(tmp_path: Path, native_lean: str) -> None:
+    source = tmp_path / "AssumptionChain.lean"
+    source.write_text(_ASSUMPTION_CHAIN, encoding="utf-8")
+
+    trace = json.loads(_run_cli(source, "compose_predicate_implications", "json", native_lean))
+    preamble = " ".join(trace["preamble"])
+    assert trace["statementBinders"]
+    assert "∀" in trace["statementConclusion"]
+    assert "P x → R x" in trace["statementConclusion"]
+    assert "Let α be a type" in preamble
+    assert "Let P, Q, and R be of type α → Prop" in preamble
+    assert "P x → Q x" in preamble
+    assert "Q x → R x" in preamble
+    assert "P x → R x" in preamble
+    assert "Let x" not in preamble
+    assert trace["expositionStatus"] == "outlined"
+
+    outer_intro, bridge, inline, conclusion = trace["root"]["children"]
+    assert outer_intro["source"] == "intro x hx"
+    assert outer_intro["introducedBinders"]
+    assert outer_intro["children"] == []
+    explanations = trace["explanations"]
+    assert "Let x" in explanations[outer_intro["id"]]
+    assert "Assume P x" in explanations[outer_intro["id"]]
+    assert "Assume Q x" not in explanations[outer_intro["id"]]
+    assert "Assume Q x" not in preamble
+
+    scoped_intro = next(node for node in bridge["children"] if node["source"] == "intro hq")
+    assert scoped_intro["introducedBinders"]
+    assert "Assume Q x" in explanations[scoped_intro["id"]]
+
+    assert inline["source"] == "have hqx : Q x := hPQ x hx"
+    assert "P x → Q x" in explanations[inline["id"]]
+    assert "obtain Q x" in explanations[inline["id"]]
+    assert "Q x → R x" in explanations[conclusion["id"]]
+    assert "obtain R x" in explanations[conclusion["id"]]
+    rendered = render_html(trace)
+    assert all(escape(sentence) in rendered for sentence in trace["preamble"])
+    text = _run_cli(source, "compose_predicate_implications", "text", native_lean)
+    assert preamble == text.splitlines()[0]
+    assert "  " + explanations[scoped_intro["id"]] in text.splitlines()
+    assert "exact bridge hqx" not in text
+
+
+def test_real_lean_ignores_an_unused_section_variable(tmp_path: Path, native_lean: str) -> None:
+    source = tmp_path / "SectionScope.lean"
+    source.write_text(
+        "section\n"
+        "variable (unused : Nat)\n"
+        "theorem scoped_identity (p : Prop) : p → p := by\n"
+        "  intro hp\n"
+        "  exact hp\n"
+        "end\n",
+        encoding="utf-8",
+    )
+
+    trace = json.loads(_run_cli(source, "scoped_identity", "json", native_lean))
+    assert [binder["name"] for binder in trace["statementBinders"]] == ["p"]
+    assert trace["statementConclusion"] == "p → p"
+    assert trace["preamble"] == ["Let p be a proposition.", "We will show that p → p."]
+    introductions = [
+        summary for summary in trace["explanations"].values() if summary.startswith("Assume p.")
+    ]
+    assert introductions == ["Assume p."]

@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +85,7 @@ def _kind(value: str) -> str:
 
 def _wording(kind: str) -> tuple[str, str]:
     if kind in _ENGLISH:
-        return _ENGLISH[kind], "described"
+        return _ENGLISH[kind], "opaque"
     if kind in _AUTOMATION:
         return "Use an automated Lean tactic; inspect the recorded goal states.", "opaque"
     return "Inspect this Lean proof step and its recorded goal states.", "opaque"
@@ -119,6 +120,38 @@ def _english_list(premises: list[str]) -> str:
     return ", ".join(premises[:-1]) + ", and " + premises[-1]
 
 
+def _binder_sentences(binders: list[dict[str, str]]) -> list[str]:
+    sentences: list[str] = []
+    for kind, group in groupby(binders, key=lambda binder: binder["kind"]):
+        if kind == "assumption":
+            assumptions = _english_list([binder["type"] for binder in group])
+            sentences.append(f"Assume {assumptions}.")
+        elif kind == "definition":
+            for binder in group:
+                sentences.append(f"Set {binder['name']} = {binder['value']}.")
+        elif kind == "instance":
+            for binder in group:
+                sentences.append(f"Assume an instance of {binder['type']}.")
+        else:
+            typed_groups = groupby(
+                group, key=lambda binder: (binder["type"], binder.get("setElementType"))
+            )
+            for (type_name, element_type), variables in typed_groups:
+                names = [variable["name"] for variable in variables]
+                subject = _english_list(names)
+                if type_name == "Type":
+                    description = "a type" if len(names) == 1 else "types"
+                elif type_name == "Prop":
+                    description = "a proposition" if len(names) == 1 else "propositions"
+                elif element_type:
+                    noun = "a set" if len(names) == 1 else "sets"
+                    description = f"{noun} of elements of {element_type}"
+                else:
+                    description = f"of type {type_name}"
+                sentences.append(f"Let {subject} be {description}.")
+    return sentences
+
+
 def _inference_explanation(kind: str, inference: dict[str, Any]) -> str:
     conclusion = inference["conclusion"]
     premises = inference["premises"]
@@ -132,6 +165,8 @@ def _inference_explanation(kind: str, inference: dict[str, Any]) -> str:
         return f"By injectivity of {function}, we obtain {conclusion} from {premise}."
     if complete and inference.get("assumption"):
         return f"By hypothesis, {conclusion}."
+    if rule_claim := inference.get("ruleClaim"):
+        premises = list(dict.fromkeys([rule_claim, *premises]))
     if complete:
         if premises:
             statement = f"From {_english_list(premises)}, we obtain {conclusion}"
@@ -152,14 +187,18 @@ def _step_explanation(
     claims = node.get("introducedClaims", ())
     before = _goal_target(node["goalsBefore"])
     after = _goal_target(node["goalsAfter"])
-    if kind in {"apply", "exact", "assumption"} and inference:
+    if kind in {"apply", "exact", "assumption", "have"} and inference:
         inference_text = _inference_explanation(kind, inference)
         if inference_text:
             return inference_text, "described"
         if kind == "apply":
             return wording, "opaque"
     if kind == "have" and len(claims) == 1:
-        return f"Establish the intermediate claim {claims[0]}.", status
+        if node["children"]:
+            return f"Establish the intermediate claim {claims[0]}.", "described"
+        return f"Establish the intermediate claim {claims[0]} (see Lean evidence).", "opaque"
+    if kind in {"intro", "intros"} and node.get("introducedBinders"):
+        return " ".join(_binder_sentences(node["introducedBinders"])), "described"
     if kind in {"case", "case'", "cdot"} and before:
         return f"In this branch, prove {before}.", status
     if kind in {"rwSeq", "rewriteSeq"} and before and after and before != after:
@@ -170,7 +209,7 @@ def _step_explanation(
         if kind == "assumption":
             return f"By hypothesis, {before}.", status
         if kind == "rfl":
-            return f"By reflexivity, {before}.", status
+            return f"By reflexivity, {before}.", "described"
     return wording, status
 
 
@@ -179,8 +218,10 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
     source = raw["sourceText"].encode("utf-8")
     explanations = {"proof": "Proof outline"}
     fact_nodes: dict[str, str] = {}
+    has_gaps = False
 
     def build(node: dict[str, Any], node_id: str) -> dict[str, Any]:
+        nonlocal has_gaps
         span = node["span"]
         start, end = span["start"], span["end"]
         if not (0 <= start < end <= len(source)):
@@ -189,6 +230,7 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
         kind = _kind(node["kind"])
         inference = _display_inference(node["inference"]) if "inference" in node else None
         wording, status = _step_explanation(kind, node, inference)
+        has_gaps = has_gaps or status == "opaque"
         explanations[node_id] = wording
 
         dependencies = list(
@@ -216,6 +258,8 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
         }
         if inference is not None:
             step["inference"] = inference
+        if "introducedBinders" in node:
+            step["introducedBinders"] = node["introducedBinders"]
         return step
 
     nodes = raw["nodes"]
@@ -225,6 +269,9 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
     if not children:
         raise ValueError("Lean produced no source-backed steps for this proof")
 
+    preamble = _binder_sentences(raw.get("statementBinders", []))
+    if conclusion := raw.get("statementConclusion"):
+        preamble.append(f"We will show that {conclusion}.")
     trace = {
         "schemaVersion": 1,
         "sourceSha256": hashlib.sha256(source).hexdigest(),
@@ -232,6 +279,14 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
         "theorem": raw["theorem"],
         "statement": raw.get("statement", ""),
         "language": "en",
+        "statementBinders": raw.get("statementBinders", []),
+        "statementConclusion": conclusion or "",
+        "preamble": preamble,
+        "expositionStatus": (
+            "partial"
+            if has_gaps or not conclusion or not raw.get("statementScopeKnown", True)
+            else "outlined"
+        ),
         "root": {"id": "proof", "kind": "proof", "children": children},
         "explanations": explanations,
     }
@@ -274,6 +329,10 @@ def render_html(trace: dict[str, Any]) -> str:
     """An offline, accessible disclosure tree for the English form of a trace."""
     theorem = html.escape(trace["theorem"])
     statement = html.escape(trace["statement"])
+    preamble = "".join(f"<p>{html.escape(sentence)}</p>" for sentence in trace["preamble"])
+    notice = ""
+    if trace["expositionStatus"] == "partial":
+        notice = "<p>Some steps are available only as Lean evidence.</p>"
     steps = "".join(_render_node(node, trace["explanations"]) for node in trace["root"]["children"])
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
@@ -282,9 +341,27 @@ def render_html(trace: dict[str, Any]) -> str:
         "font:1rem/1.55 system-ui}details{margin:.4rem 0 .4rem 1rem}"
         "summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}"
         "a:focus-visible,summary:focus-visible{outline:2px solid currentColor}</style>"
-        f"<main><h1>{theorem}</h1><pre>{statement}</pre><h2>Proof outline</h2>"
+        f"<main><h1>{theorem}</h1>{preamble}"
+        f"<details><summary>Lean statement</summary><pre>{statement}</pre></details>"
+        f"<h2>Proof</h2>{notice}"
         f"{steps}</main>{_REVEAL_REFERENCES}</html>\n"
     )
+
+
+def render_text(trace: dict[str, Any]) -> str:
+    """Show the same proof and its scopes without requiring the HTML viewer."""
+    preamble = trace["preamble"]
+    lines = [" ".join(preamble), ""] if preamble else []
+
+    def add_steps(nodes: list[dict[str, Any]], depth: int) -> None:
+        for node in nodes:
+            lines.append("  " * depth + trace["explanations"][node["id"]])
+            add_steps(node["children"], depth + 1)
+
+    add_steps(trace["root"]["children"], 0)
+    if trace["expositionStatus"] == "partial":
+        lines.extend(("", "Some steps are available only as Lean evidence."))
+    return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -292,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("source", type=Path, help="Trusted local Lean source file")
     parser.add_argument("theorem", help="Fully qualified theorem name")
     parser.add_argument("--lean", default="lean", help="Lean executable; run in lake env if needed")
-    parser.add_argument("--format", choices=("html", "json"), default="html")
+    parser.add_argument("--format", choices=("html", "json", "text"), default="html")
     args = parser.parse_args(argv)
 
     try:
@@ -321,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.format == "json":
         print(json.dumps(trace, ensure_ascii=False, indent=2))
+    elif args.format == "text":
+        sys.stdout.write(render_text(trace))
     else:
         sys.stdout.write(render_html(trace))
     return 0

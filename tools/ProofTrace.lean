@@ -31,6 +31,46 @@ private def renderGoals (ctx : ContextInfo) (mctx : MetavarContext)
   { ctx with mctx }.runMetaM {} do
     goals.toArray.mapM fun goal => return (← Meta.ppGoal goal).pretty
 
+private def binderEvidence (decl : LocalDecl) : MetaM Json := do
+  let type ← instantiateMVars decl.type
+  let value? := decl.value?
+  let kind ←
+    if value?.isSome then pure "definition"
+    else if decl.binderInfo.isInstImplicit then pure "instance"
+    else if ← isProp type then pure "assumption"
+    else pure "variable"
+  let fields := [
+    ("name", toJson decl.userName.toString), ("type", toJson (← ppExpr type).pretty),
+    ("kind", toJson kind)
+  ]
+  let valueFields ← value?.mapM fun value => do
+    return [("value", toJson (← ppExpr (← instantiateMVars value)).pretty)]
+  let setFields ← if type.isAppOfArity `Set 1 then
+    pure [("setElementType", toJson (← ppExpr type.appArg!).pretty)]
+  else pure []
+  return Json.mkObj <| fields ++ valueFields.getD [] ++ setFields
+
+private def isIntro (kind : Name) : Bool :=
+  kind == ``Parser.Tactic.intro || kind == ``Parser.Tactic.intros
+
+private def introEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Array Json) := do
+  unless isIntro tactic.stx.getKind do
+    return #[]
+  let some before := tactic.goalsBefore.head? | return #[]
+  let some after := tactic.goalsAfter.head? | return #[]
+  if tactic.goalsBefore.contains after then
+    return #[]
+  let some initial := tactic.mctxBefore.findDecl? before | return #[]
+  let some result := tactic.mctxAfter.findDecl? after | return #[]
+  { ctx with mctx := tactic.mctxAfter }.runMetaM result.lctx <|
+    withLCtx result.lctx result.localInstances do
+      let mut binders := #[]
+      for decl in result.lctx do
+        if !decl.isImplementationDetail && (!decl.isLet true || decl.value?.isSome) &&
+            (initial.lctx.find? decl.fvarId).isNone then
+          binders := binders.push (← binderEvidence decl)
+      return binders
+
 private def localFacts (ctx : ContextInfo) (mctx : MetavarContext)
     (goals : List MVarId) : IO (Array FVarId) :=
   { ctx with mctx }.runMetaM {} do
@@ -65,10 +105,65 @@ private def usedFacts (tactic : TacticInfo) (visible : Array FVarId) : Array FVa
         used := collectFVars used proof
   return visible.filter used.fvarSet.contains
 
-/-- Report the applied rule and its proof-valued arguments from Lean's goal assignment. -/
-private def inferenceEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Option Json) := do
+/-- Report the applied rule and its proof-valued arguments from a Lean proof expression. -/
+private def proofInference (assignment conclusion : Expr)
+    (goalsAfter : List MVarId) : MetaM (Option Json) := do
+  let proof := (← instantiateMVars assignment).consumeMData
+  let args := proof.getAppArgs
+  let unresolved ← getMVars proof
+  let (rule, ruleKind, assumption, ruleFields) ←
+    match proof.getAppFn.consumeMData with
+    | .fvar id => do
+      let localDecl ← id.getDecl
+      let ruleType := (← instantiateMVars localDecl.type).consumeMData
+      let isClaim ← isProp ruleType
+      let assumption := args.isEmpty && isClaim
+      let claimFields ← if isClaim then
+        pure [("ruleClaim", toJson (← ppExpr ruleType).pretty)]
+      else pure []
+      let injectiveFields ←
+        if !args.isEmpty && ruleType.isAppOfArity ``Function.Injective 3 then
+          pure [("injectiveFunction", toJson (← ppExpr ruleType.appArg!).pretty)]
+        else pure []
+      pure (localDecl.userName.toString, "local", assumption, claimFields ++ injectiveFields)
+    | .const name _ => do
+      let ruleDoc? ← findDocString? (← getEnv) name
+      pure (name.toString, "declaration", false,
+        (ruleDoc?.map fun doc => [("ruleDoc", toJson doc)]).getD [])
+    | _ => return none
+  let mut premises := #[]
+  let mut premiseGoals := #[]
+  let mut closedPremiseTypes := true
+  let scopeIds := (← getLCtx).getFVarIds
+  for arg in args do
+    let type ← instantiateMVars (← inferType arg)
+    if ← isProp type then
+      premises := premises.push (← ppExpr type).pretty
+      closedPremiseTypes := closedPremiseTypes && !type.hasMVar
+      if let .mvar premiseGoal := arg.consumeMData then
+        if !type.hasMVar && goalsAfter.contains premiseGoal && !(← premiseGoal.isDelayedAssigned) then
+          let premiseDecl ← premiseGoal.getDecl
+          if premiseDecl.lctx.getFVarIds == scopeIds then
+            premiseGoals := premiseGoals.push premiseGoal
+  let conclusionType ← instantiateMVars conclusion
+  let conclusion ← ppExpr conclusionType
+  let complete := closedPremiseTypes && !proof.hasMVar && !conclusionType.hasMVar
+  -- A hidden witness, metavariable under a proof argument, or universe constraint can
+  -- invalidate a conditional reading of the displayed propositions alone.
+  let premisesSuffice := closedPremiseTypes && !proof.hasLevelMVar &&
+    !conclusionType.hasMVar && unresolved.all premiseGoals.contains
+  return some <| Json.mkObj <| [
+    ("rule", toJson rule), ("conclusion", toJson conclusion.pretty),
+    ("ruleKind", toJson ruleKind), ("premises", toJson premises),
+    ("assumption", toJson assumption), ("complete", toJson complete),
+    ("premisesSuffice", toJson premisesSuffice)
+  ] ++ ruleFields
+
+private def inferenceEvidence (ctx : ContextInfo) (tactic : TacticInfo)
+    (inlineFact : Option FVarId) : IO (Option Json) := do
   let kind := tactic.stx.getKind
-  unless kind == ``Parser.Tactic.apply || kind == ``Parser.Tactic.exact do
+  let isDirect := kind == ``Parser.Tactic.apply || kind == ``Parser.Tactic.exact
+  unless isDirect || inlineFact.isSome do
     return none
   let some goal := tactic.goalsBefore.head? | return none
   if (tactic.mctxBefore.getExprAssignmentCore? goal).isSome then
@@ -78,58 +173,19 @@ private def inferenceEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Op
   { ctx with mctx := tactic.mctxAfter }.runMetaM target.lctx <|
     withLCtx target.lctx target.localInstances do
       try
-        let proof := (← instantiateMVars assignment).consumeMData
-        let args := proof.getAppArgs
-        let unresolved ← getMVars proof
-        let (rule, ruleKind, assumption, injectiveFunction?, ruleDoc?) ←
-          match proof.getAppFn.consumeMData with
-          | .fvar id => do
-            let localDecl ← id.getDecl
-            let ruleType := (← instantiateMVars localDecl.type).consumeMData
-            let assumption := args.isEmpty && (← isProp ruleType)
-            let injectiveFunction? :=
-              if !args.isEmpty && ruleType.isAppOfArity ``Function.Injective 3 then
-                some ruleType.appArg!
-              else none
-            pure (localDecl.userName.toString, "local", assumption, injectiveFunction?, none)
-          | .const name _ => do
-            let ruleDoc? ← findDocString? (← getEnv) name
-            pure (name.toString, "declaration", false, none, ruleDoc?)
-          | _ => return none
-        let mut premises := #[]
-        let mut premiseGoals := #[]
-        let mut closedPremiseTypes := true
-        for arg in args do
-          let type ← instantiateMVars (← inferType arg)
-          if ← isProp type then
-            premises := premises.push (← ppExpr type).pretty
-            closedPremiseTypes := closedPremiseTypes && !type.hasMVar
-            if let .mvar premiseGoal := arg.consumeMData then
-              if !type.hasMVar && tactic.goalsAfter.contains premiseGoal &&
-                  !(← premiseGoal.isDelayedAssigned) then
-                let premiseDecl ← premiseGoal.getDecl
-                if premiseDecl.lctx.getFVarIds == target.lctx.getFVarIds then
-                  premiseGoals := premiseGoals.push premiseGoal
-        let conclusionType ← instantiateMVars target.type
-        let conclusion ← ppExpr conclusionType
-        let complete := closedPremiseTypes && !proof.hasMVar && !conclusionType.hasMVar
-        -- A hidden witness, metavariable under a proof argument, or universe constraint can
-        -- invalidate a conditional reading of the displayed propositions alone.
-        let premisesSuffice := closedPremiseTypes && !proof.hasLevelMVar &&
-          !conclusionType.hasMVar &&
-          unresolved.all premiseGoals.contains
-        let fields := [
-          ("rule", toJson rule), ("conclusion", toJson conclusion.pretty),
-          ("ruleKind", toJson ruleKind), ("premises", toJson premises),
-          ("assumption", toJson assumption), ("complete", toJson complete),
-          ("premisesSuffice", toJson premisesSuffice)
-        ] ++ (ruleDoc?.map fun doc => [("ruleDoc", toJson doc)]).getD []
-        let fields ← match injectiveFunction? with
-          | some fn => pure <| fields ++ [("injectiveFunction", toJson (← ppExpr fn).pretty)]
-          | none => pure fields
-        return some (Json.mkObj fields)
+        if isDirect then
+          return ← proofInference assignment target.type tactic.goalsAfter
+        let some fact := inlineFact | return none
+        let some next := tactic.goalsAfter.head? | return none
+        let some post := tactic.mctxAfter.findDecl? next | return none
+        let some decl := post.lctx.find? fact | return none
+        -- Lean elaborates a simple `have` to a nondependent let around its continuation.
+        let .letE name claim value _ true := assignment.consumeMData | return none
+        unless name == decl.userName && (← isDefEq claim decl.type) do
+          return none
+        return ← proofInference value claim []
       catch _ =>
-        -- Contexts containing unresolved or unavailable elaborator details can still show the goals.
+        -- Contexts containing unresolved elaborator details can still show the goals.
         return none
 
 private structure TacticNode where
@@ -151,7 +207,7 @@ private def nodeFields (source : String) (kind : Name) (span : Syntax.Range)
 /-- Lean records sequencing and token scaffolding in addition to executable tactics. -/
 private def isScaffolding (stx : Syntax) : Bool :=
   let kind := stx.getKind
-  stx.isAtom || kind.isAnonymous || kind == nullKind ||
+  stx.isAtom || stx.isIdent || kind.isAnonymous || kind == nullKind ||
     kind == ``Parser.Term.byTactic || kind == `Lean.cdotTk ||
     kind.toString.startsWith "Lean.Parser.Tactic.tacticSeq"
 
@@ -207,10 +263,13 @@ private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
       pure <| after.filter fun id => !visible.contains id
     else pure #[]
     let claims ← introduced.mapM (factClaim ctx tactic.mctxAfter tactic.goalsAfter)
-    let inference ← inferenceEvidence ctx tactic
+    let inlineFact := if children.isEmpty && introduced.size == 1 then introduced[0]? else none
+    let inference ← inferenceEvidence ctx tactic inlineFact
+    let binders ← introEvidence ctx tactic
     let factsJson (facts : Array FVarId) : Json := toJson (facts.map (·.name.toString))
     let fields := nodeFields source kind span goalsBefore goalsAfter children ++
-      (inference.map fun evidence => [("inference", evidence)]).getD []
+      (inference.map fun evidence => [("inference", evidence)]).getD [] ++
+      (if binders.isEmpty then [] else [("introducedBinders", toJson binders)])
     return #[⟨kind, span, Json.mkObj <| fields ++ [
       ("introducedFacts", factsJson introduced),
       ("introducedClaims", toJson claims),
@@ -234,6 +293,72 @@ private def findProofSpan (source : String) (input : Parser.InputContext) (comma
     let val := decl[3]
     let body := if val.isOfKind ``Parser.Command.declValSimple then val[1] else val
     sourceSpan source body
+
+private structure ProofScope where
+  locals : LocalContext
+  mctx : MetavarContext
+  conclusion : Expr
+
+/-- Find the input scope of the proof, before a tactic moves a target binder into scope. -/
+private partial def initialProofScope (source : String) (span : Syntax.Range)
+    (tree : InfoTree) (ctx? : Option ContextInfo := none) : Option ProofScope :=
+  match tree with
+  | .hole _ => none
+  | .context partialCtx inner =>
+    initialProofScope source span inner (partialCtx.mergeIntoOuter? ctx?)
+  | .node info inner => Id.run do
+    if let .ofTacticInfo t := info then
+      if t.stx.isOfKind ``Parser.Term.byTactic && sourceSpan source t.stx == some span then
+        if let some goal := t.goalsBefore.head? then
+          if let some decl := t.mctxBefore.findDecl? goal then
+            return some ⟨decl.lctx, t.mctxBefore, decl.type⟩
+    if let (.ofTermInfo term, some ctx) := (info, ctx?) then
+      if !term.isBinder && !term.stx.isOfKind ``Parser.Term.byTactic &&
+          sourceSpan source term.stx == some span then
+        if let some conclusion := term.expectedType? then
+          return some ⟨term.lctx, ctx.mctx, conclusion⟩
+    return inner.findSome? (initialProofScope source span · (info.updateContext? ctx?))
+
+private partial def renderStatement (type : Expr) (binderCount : Nat)
+    (binders : Array Json := #[]) : MetaM (Array Json × String) := do
+  if binderCount == 0 then
+    return (binders, (← ppExpr type).pretty)
+  if let .forallE name domain body info := type.consumeMData then
+    withLocalDecl name info domain fun localVar => do
+      let binder ← binderEvidence (← localVar.fvarId!.getDecl)
+      renderStatement (body.instantiate1 localVar) (binderCount - 1) (binders.push binder)
+  else
+    return (binders, (← ppExpr type).pretty)
+
+/-- Match theorem parameters to the initial local declarations and stop at the original target. -/
+private partial def statementBinderCount (type conclusion : Expr)
+    (locals : Array LocalDecl) (count : Nat := 0) : MetaM (Option Nat) := do
+  if ← isDefEq type conclusion then
+    return some count
+  let .forallE name domain body _ := type.consumeMData | return none
+  let some decl := locals.find? (·.userName.eraseMacroScopes == name.eraseMacroScopes)
+    | return none
+  unless ← isDefEq domain decl.type do
+    return none
+  statementBinderCount (body.instantiate1 decl.toExpr) conclusion
+    (locals.filter (·.fvarId != decl.fvarId)) (count + 1)
+
+private def statementEvidence (env : Environment) (type : Expr)
+    (scope? : Option ProofScope) : IO (Array Json × String × Bool) := do
+  let action : MetaM (Array Json × String × Bool) := do
+    let binderCount? ← match scope? with
+    | none => pure none
+    | some scope => withLCtx scope.locals {} do
+      let conclusion ← instantiateMVars scope.conclusion
+      if conclusion.hasMVar then pure none
+      else
+        -- Ambient section variables and elaborator-only locals need not be theorem parameters.
+        let locals := scope.locals.getFVarIds.filterMap scope.locals.find?
+        statementBinderCount type conclusion locals
+    let (binders, conclusion) ← renderStatement type (binderCount?.getD 0)
+    return (binders, conclusion, binderCount?.isSome)
+  return (← (action.run' {} { mctx := (scope?.map (·.mctx)).getD {} }).toIO
+    { fileName := "<proof-trace>", fileMap := default } { env }).1
 
 private def declarationEvidence (env : Environment) (theoremName : Name)
     (type : Expr) : IO (Option DeclarationRanges × String × Array Name) := do
@@ -268,6 +393,8 @@ unsafe def run (sourcePath theoremText : String) : IO Unit := do
     error s!"theorem depends on sorryAx: {theoremText}"
   let some proofSpan := ranges.bind (findProofSpan source input frontend.commands)
     | error s!"could not locate the proof source for {theoremText}"
+  let (statementBinders, statementConclusion, statementScopeKnown) ← statementEvidence env theoremInfo.type
+    (state.infoState.trees.findSome? (initialProofScope source proofSpan ·))
   let mut nodes := #[]
   for tree in state.infoState.trees do
     nodes := nodes ++ (← extractNodes source proofSpan theoremName tree none)
@@ -278,6 +405,9 @@ unsafe def run (sourcePath theoremText : String) : IO Unit := do
   let result := Json.mkObj [
     ("theorem", toJson theoremName.toString),
     ("statement", toJson statement),
+    ("statementBinders", toJson statementBinders),
+    ("statementConclusion", toJson statementConclusion),
+    ("statementScopeKnown", toJson statementScopeKnown),
     ("leanVersion", toJson Lean.versionString),
     ("axioms", toJson (axioms.map (·.toString))),
     ("sourceText", toJson source),
