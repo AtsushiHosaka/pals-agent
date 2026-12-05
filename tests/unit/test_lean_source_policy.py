@@ -8,6 +8,7 @@ from pals_agent.lean import LeanVerifier
 from pals_agent.lean_source_policy import (
     declared_theorem_names,
     find_source_violation,
+    reserved_name_violation,
     strip_lean_comments_and_strings,
     with_auditable_examples,
 )
@@ -89,6 +90,10 @@ def test_code_execution_family_is_rejected(snippet: str, token: str) -> None:
         "theorem t : 2 ^ 40 > 0 := by native_decide",
         "theorem t : 2 ^ 40 > 0 := by decide +native",
         "theorem t : 2 ^ 40 > 0 := by decide (config := { native := true })",
+        # pals#551 H4: any value turns native evaluation on, not only the literal `true`.
+        "theorem t : 2 ^ 40 > 0 := by decide (config := { native := Bool.true })",
+        "theorem t : 2 ^ 40 > 0 := by decide (native := !false)",
+        "def c : Lean.Parser.Tactic.DecideConfig := { «native» := yes }",
         "theorem t : True := Lean.ofReduceBool f true rfl",
         "theorem t (x : BitVec 8) : x = x := by bv_decide",
     ],
@@ -259,7 +264,7 @@ def test_module_system_header_is_rejected() -> None:
         "set_option linter.unusedVariables false\ntheorem t : True := trivial",
         "set_option pp.all true in\ntheorem t : True := trivial",
         "example : True := by\n  aesop",
-        "example : True := by\n  aesop (config := { maxRuleApplications := 10 })",
+        "example : True := by\n  aesop (config := {})",
         "example (f : ℕ → ℕ) (h : ∀ a, f a = 0) : f 1 = 0 := by simp [h]",
         "example : True := by\n  first | trivial | decide",
         "theorem relabel_thing (elaborate : ℕ) : elaborate = elaborate := rfl",
@@ -427,3 +432,95 @@ def test_comment_forms_lean_reads_differently_are_rejected(source: str) -> None:
 )
 def test_ordinary_comments_stay_accepted(source: str) -> None:
     assert find_source_violation(source) is None
+
+
+# pals#551 H4: values that Lean or Mathlib compile and run while elaborating a tactic.
+@pytest.mark.parametrize(
+    "source",
+    [
+        "example : True := by_elabq do\n  return q(trivial)",
+        "example : True := by\n  run_tacq pure ()\n  trivial",
+        "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (oracle := leak)",
+        "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by nlinarith (preprocessors := [p])",
+        "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith («discharger» := t)",
+        "def c : LinarithConfig := { oracle := leak }",
+        "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (config := cfg)",
+        "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (config := .evil)",
+        "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (config := ⟨true, leak⟩)",
+        "example : True := by\n  aesop (config := cfg)",
+        "example : True := by\n  aesop (config := { maxRuleApplications := steps })",
+        # A numeral or `true` may resolve to a candidate `OfNat` instance or a local `true`.
+        "example : True := by\n  aesop (config := { maxRuleApplications := 10 })",
+        "example : True := by\n  aesop (config := { terminal := true })",
+        "example : 2 + 2 = 4 := by decide (config := { kernel := true })",
+        "example : True := by\n  aesop (simp_config := { cfg with })",
+        "example : True := by\n  aesop («config» := cfg)",
+        "example : 2 + 2 = 4 := by simp (config := cfg)",
+        'example : True := by\n  success_if_fail_with_msg msg fail\n  trivial',
+        "example : Real.pi > 3 := by pi_lower_bound [1]",
+        "example : ∀ n : ℕ, n = n := by plausible",
+    ],
+)
+def test_elaboration_time_evaluation_of_candidate_values_is_rejected(source: str) -> None:
+    violation = find_source_violation(source)
+
+    assert violation is not None
+    assert violation.code in {
+        "lean.disallowed_metaprogramming",
+        "lean.disallowed_native_evaluation",
+    }
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "example : True := by\n  aesop (config := { })",
+        "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (splitNe := true)",
+        "example : 2 + 2 = 4 := by decide +kernel",
+        "def c : Nat × Nat :=\n  (1,\n   2)",
+        "example : 2 + 2 = 4 := by simp (maxSteps := 1000)",
+        "theorem oracle_free (oracle : ℕ) : oracle = oracle := rfl",
+        "theorem t (native : Bool) : native = native := rfl",
+    ],
+)
+def test_literal_tactic_configuration_stays_accepted(source: str) -> None:
+    assert find_source_violation(source) is None
+
+
+# pals#551 H1: the audit does not compare the value of a `pals_audit_*` definition.
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def pals_audit_9 (a b : Nat) := a + b\ntheorem t : pals_audit_9 2 3 = 6 := rfl",
+        "noncomputable def pals_audit_0 : Nat := 1",
+        "namespace pals_audit_1\ndef x := 1\nend pals_audit_1",
+        "def «pals_audit_2» := 1",
+        "theorem t : N.pals_audit_3 = 1 := rfl",
+    ],
+)
+def test_reserved_audit_name_is_rejected(source: str) -> None:
+    violation = reserved_name_violation(source)
+
+    assert violation is not None
+    assert violation.code == "lean.disallowed_reserved_name"
+    verified = LeanVerifier(lean_binary="missing-lean").verify(source)
+    assert [item.code for item in verified.diagnostics] == ["lean.disallowed_reserved_name"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "example : True := trivial",
+        '-- pals_audit_0 in a comment\ndef s := "pals_audit_1"\ntheorem t : True := trivial',
+        "def pals_audit := 1",
+    ],
+)
+def test_sources_without_the_reserved_name_pass(source: str) -> None:
+    assert reserved_name_violation(source) is None
+
+
+def test_blank_lines_do_not_make_the_field_search_quadratic() -> None:
+    started = time.monotonic()
+
+    assert find_source_violation("theorem t : True := trivial" + "\n" * 150_000) is None
+    assert time.monotonic() - started < 2.0

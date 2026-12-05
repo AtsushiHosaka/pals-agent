@@ -37,6 +37,7 @@ from pals_agent.lean_profiles import LibraryProfile
 from pals_agent.lean_source_policy import (
     declared_theorem_names,
     find_source_violation,
+    reserved_name_violation,
     statement_reference,
     strip_lean_comments_and_strings,
     with_auditable_examples,
@@ -271,7 +272,7 @@ class LeanVerifier:
 
         violation = None
         for checked in dict.fromkeys((lean_code, source)):
-            violation = find_source_violation(checked)
+            violation = reserved_name_violation(checked) or find_source_violation(checked)
             if violation is None and self.library_profile is not None:
                 violation = self.library_profile.import_violation(checked)
             if violation is not None:
