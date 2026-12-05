@@ -46,6 +46,37 @@ theorem plain_implication {p q : Prop} (injective : p → q) (hp : p) : q := by
   exact hp
 """
 
+_TRANSPORT_PROOFS = """import Lean
+
+/-- This helper can be used alongside the **Unrelated lemma**. -/
+theorem transport_claim {α : Type} {P : α → Prop} {x y : α}
+    (hxy : x = y) (hx : P x) : P y := hxy ▸ hx
+
+/-- **Equality transport lemma**: Transport a claim along an equality. -/
+theorem documented_transport {α : Type} {P : α → Prop} {x y : α}
+    (hxy : x = y) (hx : P x) : P y := hxy ▸ hx
+
+theorem transport_by_exact {α : Type} {P : α → Prop} {x y : α}
+    (hxy : x = y) (hx : P x) : P y := by
+  exact transport_claim hxy hx
+
+theorem transport_by_apply {α : Type} {P : α → Prop} {x y : α}
+    (hxy : x = y) (hx : P x) : P y := by
+  apply transport_claim (x := x)
+  · exact hxy
+  · exact hx
+
+theorem transport_with_data_goal {α : Type} {P : α → Prop} {x y : α}
+    (hxy : x = y) (hx : P x) : P y := by
+  apply transport_claim
+  · exact hxy
+  · exact hx
+
+theorem transport_using_documented_lemma {α : Type} {P : α → Prop} {x y : α}
+    (hxy : x = y) (hx : P x) : P y := by
+  exact documented_transport hxy hx
+"""
+
 
 def _span(source: str, excerpt: str) -> dict[str, int]:
     excerpt_bytes = excerpt.encode()
@@ -287,3 +318,72 @@ def test_real_lean_cannot_infer_injectivity_from_a_name(tmp_path: Path, native_l
     )
 
     assert "by injectivity" not in trace["explanations"][applied["id"]].casefold()
+
+
+@pytest.fixture
+def transport_source(tmp_path: Path) -> Path:
+    source = tmp_path / "Transport.lean"
+    source.write_text(_TRANSPORT_PROOFS, encoding="utf-8")
+    return source
+
+
+def test_real_lean_explains_unregistered_exact_by_its_premises(
+    transport_source: Path, native_lean: str
+) -> None:
+    trace = json.loads(_run_cli(transport_source, "transport_by_exact", "json", native_lean))
+    step = trace["root"]["children"][0]
+
+    assert trace["explanations"][step["id"]] == "From x = y and P x, we obtain P y."
+    assert not step["inference"].get("displayName")
+    assert "Lean declaration: <code>transport_claim</code>" in render_html(trace)
+
+
+@pytest.mark.parametrize(
+    ("theorem", "expected", "goal_count"),
+    [
+        ("transport_by_apply", "To show P y, it suffices to show x = y and P x.", 2),
+        ("transport_with_data_goal", "Use the displayed rule.", 3),
+    ],
+)
+def test_real_lean_checks_that_every_remaining_goal_is_a_proposition(
+    transport_source: Path, native_lean: str, theorem: str, expected: str, goal_count: int
+) -> None:
+    trace = json.loads(_run_cli(transport_source, theorem, "json", native_lean))
+    step = trace["root"]["children"][0]
+
+    assert step["kind"] == "apply"
+    assert len(step["goalsAfter"]) == goal_count
+    if goal_count == 3:
+        assert any(goal.endswith("⊢ α") for goal in step["goalsAfter"])
+    assert trace["explanations"][step["id"]] == expected
+
+
+def test_real_lean_keeps_a_lemma_title_from_its_own_docstring(
+    transport_source: Path, native_lean: str
+) -> None:
+    trace = json.loads(
+        _run_cli(transport_source, "transport_using_documented_lemma", "json", native_lean)
+    )
+    step = trace["root"]["children"][0]
+
+    assert step["inference"]["displayName"] == "Equality transport lemma"
+    assert step["inference"]["displayNameSource"] == "docstring"
+    assert "Equality transport lemma" in trace["explanations"][step["id"]]
+    assert "Lean declaration: <code>documented_transport</code>" in render_html(trace)
+
+
+def test_real_lean_displays_a_curated_rule_name(tmp_path: Path, native_lean: str) -> None:
+    source = tmp_path / "ExcludedMiddle.lean"
+    source.write_text(
+        "theorem excluded_middle (p : Prop) : p ∨ ¬ p := by\n  exact Classical.em p\n",
+        encoding="utf-8",
+    )
+
+    trace = json.loads(_run_cli(source, "excluded_middle", "json", native_lean))
+    step = trace["root"]["children"][0]
+
+    assert step["inference"]["displayNameSource"] == "catalog"
+    assert step["inference"]["displayName"] == "Law of excluded middle"
+    summary = trace["explanations"][step["id"]]
+    assert "We obtain p ∨ ¬p" in summary
+    assert "Law of excluded middle" in summary

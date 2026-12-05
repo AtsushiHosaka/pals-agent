@@ -32,8 +32,17 @@ proof term. The JSON includes the theorem's recorded axiom dependencies.
 The trace is partial: missing dependency links do not imply independence.
 
 For supported applications, the trace can include the rule and propositions
-taken from Lean's assigned proof term. For example, a local hypothesis with
-type `Function.Injective g` can be rendered as “By injectivity of g.” A variable
-name on its own does not establish the mathematical reason for a step.
+taken from Lean's assigned proof term. A completed inference can display its
+instantiated premises and conclusion without a per-lemma template. For an open
+`apply`, the renderer presents the premises as sufficient only when the
+extractor matches the unresolved obligations to the displayed proof arguments.
+A missing witness or implicit value can leave an additional obligation.
+
+The renderer can append a conventional name from an explicit declaration-name
+catalog or a bold title at the start of the declaration's own Lean docstring.
+The trace reports the source of the display name. The fully qualified Lean
+declaration remains in the evidence panel. An incidental mention in the
+docstring does not supply a name. A local hypothesis with type
+`Function.Injective g` can still be rendered as “By injectivity of g.”
 
 The prototype has no API, persistence, or chat integration.

@@ -7,6 +7,7 @@ import hashlib
 import html
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -44,6 +45,17 @@ _ENGLISH = {
     "use": "Choose the displayed witness.",
 }
 _AUTOMATION = {"aesop", "decide", "grind", "linarith", "omega", "ring", "simp", "simpa"}
+_DECLARATION_NAMES = {
+    "Classical.em": "Law of excluded middle",
+    "propext": "Propositional extensionality",
+}
+_DOCUMENTED_NAME = re.compile(
+    r"^(?:the +)?\*\*([\w ’'–-]{1,100})\*\*(?:\s*[:.]|\s*$)", re.IGNORECASE
+)
+_NAME_ENDING = re.compile(
+    r"\b(?:theorem|lemma|inequality|identity|axiom|formula|principle|law|rule|criterion)$",
+    re.IGNORECASE,
+)
 _REVEAL_REFERENCES = """<script>
 function revealStep(hash) {
   let step = document.getElementById(hash.slice(1));
@@ -87,34 +99,65 @@ def _goal_target(goals: list[str]) -> str:
     return goal.partition("\n⊢")[2].strip()
 
 
-def _inference_explanation(kind: str, inference: dict[str, Any], remaining_goal: str) -> str:
+def _display_inference(inference: dict[str, Any]) -> dict[str, Any]:
+    evidence = {key: value for key, value in inference.items() if key != "ruleDoc"}
+    if inference.get("ruleKind") != "declaration":
+        return evidence
+    if name := _DECLARATION_NAMES.get(inference["rule"]):
+        return {**evidence, "displayName": name, "displayNameSource": "catalog"}
+    title = _DOCUMENTED_NAME.match(inference.get("ruleDoc", "").strip())
+    if title and _NAME_ENDING.search(title[1]):
+        return {**evidence, "displayName": title[1], "displayNameSource": "docstring"}
+    return evidence
+
+
+def _english_list(premises: list[str]) -> str:
+    if len(premises) < 2:
+        return "".join(premises)
+    if len(premises) == 2:
+        return " and ".join(premises)
+    return ", ".join(premises[:-1]) + ", and " + premises[-1]
+
+
+def _inference_explanation(kind: str, inference: dict[str, Any]) -> str:
     conclusion = inference["conclusion"]
     premises = inference["premises"]
     function = inference.get("injectiveFunction")
-    if function and len(premises) == 1:
+    complete = inference.get("complete", False)
+    sufficient = inference.get("premisesSuffice", False)
+    if function and len(premises) == 1 and (complete or sufficient):
         premise = premises[0]
-        if kind == "apply":
+        if not complete:
             return f"By injectivity of {function}, {premise} implies {conclusion}."
         return f"By injectivity of {function}, we obtain {conclusion} from {premise}."
-    if inference.get("assumption"):
+    if complete and inference.get("assumption"):
         return f"By hypothesis, {conclusion}."
-    rule = inference.get("rule")
-    if kind == "apply" and rule and premises == [remaining_goal] and remaining_goal:
-        return f"By {rule}, to show {conclusion} it suffices to show {premises[0]}."
-    if kind == "exact" and rule:
-        return f"By {rule}, {conclusion}."
-    return ""
+    if complete:
+        if premises:
+            statement = f"From {_english_list(premises)}, we obtain {conclusion}"
+        else:
+            statement = f"We obtain {conclusion}"
+    elif kind == "apply" and sufficient and premises:
+        statement = f"To show {conclusion}, it suffices to show {_english_list(premises)}"
+    else:
+        return ""
+    name = inference.get("displayName")
+    return f"{statement} ({name})." if name else f"{statement}."
 
 
-def _step_explanation(kind: str, node: dict[str, Any]) -> tuple[str, str]:
+def _step_explanation(
+    kind: str, node: dict[str, Any], inference: dict[str, Any] | None
+) -> tuple[str, str]:
     wording, status = _wording(kind)
     claims = node.get("introducedClaims", ())
     before = _goal_target(node["goalsBefore"])
     after = _goal_target(node["goalsAfter"])
-    if kind in {"apply", "exact", "assumption"} and node.get("inference"):
-        inference_text = _inference_explanation(kind, node["inference"], after)
+    if kind in {"apply", "exact", "assumption"} and inference:
+        inference_text = _inference_explanation(kind, inference)
         if inference_text:
             return inference_text, "described"
+        if kind == "apply":
+            return wording, "opaque"
     if kind == "have" and len(claims) == 1:
         return f"Establish the intermediate claim {claims[0]}.", status
     if kind in {"case", "case'", "cdot"} and before:
@@ -144,7 +187,8 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Invalid source span for {node_id}")
         code = source[start:end].decode("utf-8")
         kind = _kind(node["kind"])
-        wording, status = _step_explanation(kind, node)
+        inference = _display_inference(node["inference"]) if "inference" in node else None
+        wording, status = _step_explanation(kind, node, inference)
         explanations[node_id] = wording
 
         dependencies = list(
@@ -170,8 +214,8 @@ def build_trace(raw: dict[str, Any]) -> dict[str, Any]:
             "dependsOn": dependencies,
             "detailStatus": status,
         }
-        if "inference" in node:
-            step["inference"] = node["inference"]
+        if inference is not None:
+            step["inference"] = inference
         return step
 
     nodes = raw["nodes"]
@@ -208,6 +252,11 @@ def _render_node(node: dict[str, Any], explanations: dict[str, str]) -> str:
         for ref in node["dependsOn"]
     )
     dependencies = f"<p>Uses these earlier steps:</p><ul>{links}</ul>" if links else ""
+    inference = node.get("inference", {})
+    declaration = ""
+    if inference.get("ruleKind") == "declaration":
+        rule = html.escape(inference["rule"])
+        declaration = f"<p>Lean declaration: <code>{rule}</code></p>"
     states = ""
     state_fields = (("goalsBefore", "Goals before"), ("goalsAfter", "Goals after"))
     for key, label in state_fields if node["kind"] != "term" else ():
@@ -217,7 +266,7 @@ def _render_node(node: dict[str, Any], explanations: dict[str, str]) -> str:
     return (
         f'<details id="{node_id}"><summary>{wording}</summary>'
         f"{children}{dependencies}<details><summary>Lean evidence</summary>"
-        f"<pre><code>{source}</code></pre>{states}</details></details>"
+        f"<pre><code>{source}</code></pre>{declaration}{states}</details></details>"
     )
 
 

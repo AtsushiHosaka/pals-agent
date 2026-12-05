@@ -80,7 +80,8 @@ private def inferenceEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Op
       try
         let proof := (← instantiateMVars assignment).consumeMData
         let args := proof.getAppArgs
-        let (rule, assumption, injectiveFunction?) ←
+        let unresolved ← getMVars proof
+        let (rule, ruleKind, assumption, injectiveFunction?, ruleDoc?) ←
           match proof.getAppFn.consumeMData with
           | .fvar id => do
             let localDecl ← id.getDecl
@@ -90,19 +91,39 @@ private def inferenceEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Op
               if !args.isEmpty && ruleType.isAppOfArity ``Function.Injective 3 then
                 some ruleType.appArg!
               else none
-            pure (localDecl.userName.toString, assumption, injectiveFunction?)
-          | .const name _ => pure (name.toString, false, none)
+            pure (localDecl.userName.toString, "local", assumption, injectiveFunction?, none)
+          | .const name _ => do
+            let ruleDoc? ← findDocString? (← getEnv) name
+            pure (name.toString, "declaration", false, none, ruleDoc?)
           | _ => return none
         let mut premises := #[]
+        let mut premiseGoals := #[]
+        let mut closedPremiseTypes := true
         for arg in args do
           let type ← instantiateMVars (← inferType arg)
           if ← isProp type then
             premises := premises.push (← ppExpr type).pretty
-        let conclusion ← ppExpr (← instantiateMVars target.type)
+            closedPremiseTypes := closedPremiseTypes && !type.hasMVar
+            if let .mvar premiseGoal := arg.consumeMData then
+              if !type.hasMVar && tactic.goalsAfter.contains premiseGoal &&
+                  !(← premiseGoal.isDelayedAssigned) then
+                let premiseDecl ← premiseGoal.getDecl
+                if premiseDecl.lctx.getFVarIds == target.lctx.getFVarIds then
+                  premiseGoals := premiseGoals.push premiseGoal
+        let conclusionType ← instantiateMVars target.type
+        let conclusion ← ppExpr conclusionType
+        let complete := closedPremiseTypes && !proof.hasMVar && !conclusionType.hasMVar
+        -- A hidden witness, metavariable under a proof argument, or universe constraint can
+        -- invalidate a conditional reading of the displayed propositions alone.
+        let premisesSuffice := closedPremiseTypes && !proof.hasLevelMVar &&
+          !conclusionType.hasMVar &&
+          unresolved.all premiseGoals.contains
         let fields := [
           ("rule", toJson rule), ("conclusion", toJson conclusion.pretty),
-          ("premises", toJson premises), ("assumption", toJson assumption)
-        ]
+          ("ruleKind", toJson ruleKind), ("premises", toJson premises),
+          ("assumption", toJson assumption), ("complete", toJson complete),
+          ("premisesSuffice", toJson premisesSuffice)
+        ] ++ (ruleDoc?.map fun doc => [("ruleDoc", toJson doc)]).getD []
         let fields ← match injectiveFunction? with
           | some fn => pure <| fields ++ [("injectiveFunction", toJson (← ppExpr fn).pretty)]
           | none => pure fields
