@@ -1,0 +1,34 @@
+# Nested English proof explanation
+
+This local prototype elaborates a trusted Lean file, selects one theorem, and
+renders an English outline with expandable steps. The conversion uses Lean
+proof states and fixed rules. It does not call a model or modify the proof.
+
+From a repository checkout, using the Lean toolchain appropriate for the input:
+
+```sh
+python -m pals_agent.nested_proof_explanation \
+  testdata/nested-proof/injective_composition.lean \
+  PalsProofFixtures.compositionReflectsEquality > /tmp/pals-proof.html
+```
+
+Open the resulting HTML locally. Use `--format json` to inspect the data or
+`--lean /path/to/lean` to select the executable. For a file that imports a Lake
+dependency, run the command from that package's `lake env` and make the
+checked-out Python package importable. The bundled example uses Lean core and
+was checked with Lean 4.32.0-rc1. Lean elaborates the file and may run its
+metaprograms. Use trusted local input.
+
+Version 1 stores the theorem, source SHA-256, Lean version, and ordered
+`children`. A step refers to an earlier step through `dependsOn` only when the
+extractor can link a referenced local fact to its introduction. IDs are local
+to one artifact. Source spans are half-open UTF-8 byte offsets. The
+`explanations` map holds the language-specific strings by ID.
+
+A step can expose its Lean source and the recorded before/after goals. Unknown
+or automated tactics can still expose this evidence without reconstructing
+their internal argument. A term proof without tactics is exposed as a single
+proof term. The JSON includes the theorem's recorded axiom dependencies.
+The trace is partial: missing dependency links do not imply independence.
+
+The prototype has no API, persistence, or chat integration.
