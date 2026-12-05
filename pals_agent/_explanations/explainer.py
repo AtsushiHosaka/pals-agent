@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from pals_agent import explanations as _api
+from pals_agent._explanations import facade as _api
 from pals_agent._explanations.parsing import (
     _parse_clarification,
     _parse_explanation,
