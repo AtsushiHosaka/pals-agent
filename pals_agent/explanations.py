@@ -1,8 +1,10 @@
 # Facade (pals#493): the implementation lives in ``pals_agent._explanations``, one module per
 # responsibility. Every top-level name of this module is re-exported here unchanged, so
-# ``from pals_agent.explanations import X`` and ``monkeypatch.setattr(explanations, ...)``
-# keep working. The file stays because a worker/verifier overlay release cannot delete a
-# source file (pals-infra publish_image.py, overlay_cannot_delete_source_file).
+# ``from pals_agent.explanations import X`` keeps working. Replacing a name here reaches the
+# moved code only for ``_parse_json_object`` (the one name tests replace; the moved code reads
+# it as ``_api._parse_json_object``); route any other name the same way before patching it.
+# The file stays because a worker/verifier overlay release cannot delete a source file
+# (pals-infra publish_image.py, overlay_cannot_delete_source_file).
 from __future__ import annotations
 
 import json as json
