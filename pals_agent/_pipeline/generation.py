@@ -12,8 +12,8 @@ from contextlib import nullcontext
 from dataclasses import replace
 from typing import Any, cast
 
-from pals_agent import pipeline as _api
 from pals_agent import step_timing, t2_lane
+from pals_agent._pipeline import facade as _api
 from pals_agent._pipeline.fields import _ProofPipelineFields
 from pals_agent._pipeline.repair_policy import _aligned_with_request
 from pals_agent._pipeline.request_context import _request_context, _validate_formal_harness

@@ -15,7 +15,7 @@ from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pals_agent import explanations as _api
+from pals_agent._explanations import facade as _api
 from pals_agent._explanations.claim_headers import _require_local_claim_headers
 from pals_agent._explanations.instructions import (
     _AND_IDS,
