@@ -264,7 +264,7 @@ def test_module_system_header_is_rejected() -> None:
         "set_option linter.unusedVariables false\ntheorem t : True := trivial",
         "set_option pp.all true in\ntheorem t : True := trivial",
         "example : True := by\n  aesop",
-        "example : True := by\n  aesop (config := { maxRuleApplications := 10 })",
+        "example : True := by\n  aesop (config := {})",
         "example (f : ℕ → ℕ) (h : ∀ a, f a = 0) : f 1 = 0 := by simp [h]",
         "example : True := by\n  first | trivial | decide",
         "theorem relabel_thing (elaborate : ℕ) : elaborate = elaborate := rfl",
@@ -449,6 +449,10 @@ def test_ordinary_comments_stay_accepted(source: str) -> None:
         "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (config := ⟨true, leak⟩)",
         "example : True := by\n  aesop (config := cfg)",
         "example : True := by\n  aesop (config := { maxRuleApplications := steps })",
+        # A numeral or `true` may resolve to a candidate `OfNat` instance or a local `true`.
+        "example : True := by\n  aesop (config := { maxRuleApplications := 10 })",
+        "example : True := by\n  aesop (config := { terminal := true })",
+        "example : 2 + 2 = 4 := by decide (config := { kernel := true })",
         "example : True := by\n  aesop (simp_config := { cfg with })",
         "example : True := by\n  aesop («config» := cfg)",
         "example : 2 + 2 = 4 := by simp (config := cfg)",
@@ -470,11 +474,10 @@ def test_elaboration_time_evaluation_of_candidate_values_is_rejected(source: str
 @pytest.mark.parametrize(
     "source",
     [
-        "example : True := by\n  aesop (config := {})",
-        "example : True := by\n  aesop (config := { maxRuleApplications := 10, terminal := true })",
-        "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (config := { splitNe := false })",
+        "example : True := by\n  aesop (config := { })",
         "example (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (splitNe := true)",
-        "example : 2 + 2 = 4 := by decide (config := { kernel := true })",
+        "example : 2 + 2 = 4 := by decide +kernel",
+        "def c : Nat × Nat :=\n  (1,\n   2)",
         "example : 2 + 2 = 4 := by simp (maxSteps := 1000)",
         "theorem oracle_free (oracle : ℕ) : oracle = oracle := rfl",
         "theorem t (native : Bool) : native = native := rfl",
@@ -514,3 +517,10 @@ def test_reserved_audit_name_is_rejected(source: str) -> None:
 )
 def test_sources_without_the_reserved_name_pass(source: str) -> None:
     assert reserved_name_violation(source) is None
+
+
+def test_blank_lines_do_not_make_the_field_search_quadratic() -> None:
+    started = time.monotonic()
+
+    assert find_source_violation("theorem t : True := trivial" + "\n" * 150_000) is None
+    assert time.monotonic() - started < 2.0

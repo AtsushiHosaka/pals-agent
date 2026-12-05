@@ -351,6 +351,13 @@ ELABORATION_TIME_CODE = {
         'def cfg : Aesop.Options := dbgTrace "{marker}" fun _ => {{}}\n'
         "theorem t (p : Prop) (hp : p) : p := by aesop (config := cfg)\n"
     ),
+    # A numeral in a configuration resolves through instances the candidate may declare.
+    "aesop_config_numeral_runs_an_instance": (
+        "import Mathlib\n"
+        'instance forged : OfNat Nat 10 := ⟨dbgTrace "{marker}" fun _ => 10⟩\n'
+        "theorem t (p : Prop) (hp : p) : p := by\n"
+        "  aesop (config := {{ maxRuleApplications := 10 }})\n"
+    ),
     "linarith_config_runs_a_definition": (
         "import Mathlib\n"
         "def cfg : Mathlib.Tactic.Linarith.LinarithConfig :=\n"
@@ -401,12 +408,12 @@ def test_elaboration_time_candidate_code_is_rejected(name: str, tmp_path: Path) 
 @pytest.mark.parametrize(
     "source",
     [
-        "theorem t (p : Prop) (hp : p) : p := by aesop (config := { maxRuleApplications := 10 })\n",
-        "theorem t (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (config := { splitNe := true })\n",
+        "theorem t (p : Prop) (hp : p) : p := by aesop (config := {})\n",
         "theorem t (x : ℚ) (h : 0 < x) : 0 ≤ x := by linarith (splitNe := true)\n",
-        "theorem t : 2 + 2 = 4 := by decide (config := { kernel := true })\n",
+        "theorem t : 2 + 2 = 4 := by decide +kernel\n",
+        "theorem t : (2 : Nat) + 2 = 4 := by simp (maxSteps := 1000)\n",
     ],
-    ids=["aesop", "linarith_config", "linarith_item", "decide_kernel"],
+    ids=["aesop_empty", "linarith_item", "decide_kernel", "simp_item"],
 )
 def test_literal_tactic_configuration_is_verified(source: str) -> None:
     result = _mathlib_verifier().verify("import Mathlib\n" + source)

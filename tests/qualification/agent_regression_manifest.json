@@ -270,6 +270,10 @@
    "reason": "pinned Mathlib workspace is not configured"
   },
   {
+   "id": "tests.integration.test_lean_forgery_real::test_elaboration_time_candidate_code_is_rejected[aesop_config_numeral_runs_an_instance]",
+   "reason": "pinned Mathlib workspace is not configured"
+  },
+  {
    "id": "tests.integration.test_lean_forgery_real::test_elaboration_time_candidate_code_is_rejected[by_elabq_writes_a_file]",
    "reason": "pinned Mathlib workspace is not configured"
   },
@@ -290,11 +294,11 @@
    "reason": "pinned Mathlib workspace is not configured"
   },
   {
-   "id": "tests.integration.test_lean_forgery_real::test_literal_tactic_configuration_is_verified[aesop]",
+   "id": "tests.integration.test_lean_forgery_real::test_literal_tactic_configuration_is_verified[aesop_empty]",
    "reason": "pinned Mathlib workspace is not configured"
   },
   {
-   "id": "tests.integration.test_lean_forgery_real::test_literal_tactic_configuration_is_verified[linarith_config]",
+   "id": "tests.integration.test_lean_forgery_real::test_literal_tactic_configuration_is_verified[simp_item]",
    "reason": "pinned Mathlib workspace is not configured"
   },
   {

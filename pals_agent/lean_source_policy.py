@@ -28,7 +28,8 @@ _WORD_START = rf"(?<![{_IDENTIFIER_LETTER}])"
 _WORD_END = rf"(?![{_IDENTIFIER_LETTER}0-9'!?])"
 # Where a structure field or configuration item is written: `{ f :=`, `, f :=`, `(f :=`,
 # `with f :=` or a line of its own (`where` and newline-separated fields).
-_FIELD_POSITION = r"(?:(?<=[{(,])|(?<=\bwith)|(?m:^))\s*"
+# A line start takes only horizontal space, so the search never rescans a run of blank lines.
+_FIELD_POSITION = r"(?:(?<=[{(,])\s*|(?<=\bwith)\s*|(?m:^)[ \t]*)"
 _NATIVE_EVALUATION = re.compile(
     _WORD_START
     + r"(native_decide|nativeDecide|bv_decide|bv_check|ofReduceBool|ofReduceNat|reduceBool"
@@ -125,12 +126,10 @@ _ALLOWED_OPTION_PREFIXES = ("backward.", "linter.", "pp.")
 _COMPILED_CONFIG_FIELD = re.compile(
     _FIELD_POSITION + r"«?(oracle|preprocessors|discharger)»?\s*:="
 )
-# `aesop` and `linarith` compile and run a whole configuration value, so it must be a literal.
+# `aesop` and `linarith` compile and run a whole configuration value. Even `10` and `true` can
+# resolve to a candidate's `OfNat` instance or namespace-local `true`, so only `{}` is allowed.
 _CONFIG_ITEM = re.compile(r"\(\s*«?(config|simp_config)»?\s*:=")
-_LITERAL_FIELD = r"[A-Za-z_]\w*\s*:=\s*(?:true|false|\d+)\s*"
-_LITERAL_CONFIG = re.compile(
-    rf"\s*\{{\s*(?:{_LITERAL_FIELD}(?:,\s*{_LITERAL_FIELD})*,?\s*)?\}}\s*"
-)
+_EMPTY_CONFIG = re.compile(r"\s*\{\s*\}\s*")
 # The audit leaves the value of a `pals_audit_*` definition unchecked because it names the
 # source's `example`s; a candidate that takes such a name could hide one (pals#551 H1).
 RESERVED_NAME_PREFIX = "pals_audit_"
@@ -606,7 +605,9 @@ def _configuration_violation(
 
     `aesop` and `linarith` evaluate `(config := …)` with compiled code, and Linarith's oracle,
     preprocessors and discharger are Meta programs, so a value the candidate defines would run
-    during elaboration. Configuration values are therefore limited to `true`, `false` and numerals.
+        during elaboration. A numeral or `true` there can still name candidate code (an `OfNat`
+    instance, a namespace-local `true`), so only the empty configuration `{}` is accepted. Items
+    such as `(splitNe := true)` and `+kernel` are evaluated by Meta reduction and stay available.
     """
     field = _COMPILED_CONFIG_FIELD.search(code)
     if field is not None:
@@ -616,10 +617,10 @@ def _configuration_violation(
         )
     for match in _CONFIG_ITEM.finditer(code):
         closing = closing_brackets.get(match.start())
-        if closing is None or _LITERAL_CONFIG.fullmatch(code, match.end(), closing) is None:
+        if closing is None or _EMPTY_CONFIG.fullmatch(code, match.end(), closing) is None:
             return SourceViolation(
                 "lean.disallowed_metaprogramming",
-                f"Generated Lean code passes a non-literal `{match.group(1)}` configuration; "
-                "write it as `{ field := true }` with only `true`, `false` or numerals.",
+                f"Generated Lean code passes a `{match.group(1)}` configuration value; "
+                "only `{}` is accepted. Use option items such as `(splitNe := true)` instead.",
             )
     return None
