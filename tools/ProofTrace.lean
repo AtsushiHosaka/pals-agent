@@ -316,6 +316,180 @@ private def proofInference (assignment conclusion : Expr)
     ("premisesSuffice", toJson premisesSuffice)
   ] ++ ruleFields ++ conclusionFields ++ premiseFields
 
+private abbrev SimpTraceMessages := Std.HashMap (Nat × Nat) (Array MessageData)
+
+private partial def simpTraceGroup? : MessageData → Option (Array MessageData)
+  | .withNamingContext _ msg | .withContext _ msg => simpTraceGroup? msg
+  | .tagged `trace (.trace data _ entries) =>
+    if data.cls.isAnonymous then some entries else none
+  | _ => none
+
+private partial def simpCompletion? : MessageData → Bool
+  | .withNamingContext _ msg | .withContext _ msg => simpCompletion? msg
+  | .compose (.ofFormatWithInfos leadText) (.ofLazy ..) => leadText.fmt.pretty == "Try this: "
+  | _ => false
+
+private def simpTraceMessages (messages : MessageLog) (input : Parser.InputContext)
+    (proofSpan : Syntax.Range) : SimpTraceMessages := Id.run do
+  let mut places : SimpTraceMessages := {}
+  for msg in messages.toList do
+    if msg.fileName != input.fileName || msg.severity != .information then
+      continue
+    let some endPos := msg.endPos | continue
+    let start := input.fileMap.ofPosition msg.pos
+    let stop := input.fileMap.ofPosition endPos
+    if start < proofSpan.start || proofSpan.stop < stop then
+      continue
+    if (simpTraceGroup? msg.data).isNone && !simpCompletion? msg.data then
+      continue
+    let key := (start.byteIdx, stop.byteIdx)
+    places := places.insert key ((places.getD key #[]).push msg.data)
+  return places
+
+private partial def simpRuleFormat (ctx : Option MessageDataContext) : MessageData →
+    IO (Option FormatWithInfos)
+  | .compose (.ofFormatWithInfos _) tail => simpRuleFormat ctx tail
+  | .ofLazy f _ => do
+    let naming : NamingContext := { currNamespace := .anonymous, openDecls := [] }
+    let data ← f (ctx.map (MessageData.mkPPContext naming))
+    let some (.ofFormatWithInfos formatted) := data.get? MessageData | return none
+    return some formatted
+  | _ => return none
+
+private def simpRuleRef (ctx : MessageDataContext) (origin : MessageData) :
+    IO (Option (String × String × Option String)) := do
+  let some formatted ← simpRuleFormat (some ctx) origin | return none
+  if let [(_, .ofTermInfo term)] := formatted.infos.toList then
+    if let .const name _ := term.expr.consumeMData then
+      let owner := ctx.env.getModuleIdxFor? name >>= (ctx.env.header.moduleNames[·.toNat]?)
+      return some (name.toString, "declaration", owner.map Name.toString)
+  -- The pretty printer hides annotations for proof fvars. Without its formatting
+  -- context, the native expression printer gives the fvar's actual internal ID.
+  let some raw ← simpRuleFormat none origin | return none
+  if let some id := ctx.lctx.getFVarIds.find? (fun id => (toString (mkFVar id)) == raw.fmt.pretty) then
+    if let some decl := ctx.lctx.find? id then
+      return some (decl.userName.toString, "local", none)
+  -- Explicit simp arguments can be printed as syntax by Lean. Keep the written
+  -- argument as a label without assigning it a declaration or library identity.
+  unless raw.fmt.pretty.startsWith "(Tactic.simpLemma " do return none
+  let label := formatted.fmt.pretty
+  let label := if label.startsWith "↓ " then (label.drop 2).toString else label
+  let label := if label.startsWith "← " then (label.drop 2).toString else label
+  unless !label.isEmpty do return none
+  return some (label, "argument", none)
+
+private partial def simpLocalArgNames (tactic : Syntax) (tree : InfoTree) :
+    List String :=
+  match tree with
+  | .hole _ => []
+  | .context _ child => simpLocalArgNames tactic child
+  | .node info children =>
+    let found := match info with
+      | .ofTermInfo term =>
+        if term.stx.isIdent && term.expr.isFVar &&
+            (tactic[4][1].getArgs.any fun arg => arg.isOfKind ``Parser.Tactic.simpLemma &&
+              arg[2].getRange? == term.stx.getRange? && arg[2].isIdent &&
+              arg[2].getId == term.stx.getId) then
+          [term.stx.getId.toString]
+        else []
+      | _ => []
+    found ++ children.toList.flatMap (simpLocalArgNames tactic)
+
+private def simpRewriteEvent (localArgs : List String) (msg : MessageData) : IO (Option Json) := do
+  -- Match the successful rewrite's message constructor layout. A single-line diagnostic,
+  -- including a permutation or unassigned metavariable rejection, does not have this shape.
+  let .withContext ctx
+      (.compose (.compose (.compose leadText (.nest 2 before)) arrow) (.nest 2 after)) := msg
+    | return none
+  unless ctx.opts.getBool `trace.Meta.Tactic.simp.discharge false &&
+      (← arrow.toString).trimAscii.toString == "==>" do
+    return none
+  let .compose (.compose (.compose origin priority) perm) colon := leadText | return none
+  unless (← colon.toString) == ":" && ((← priority.toString).startsWith ":") &&
+      ["", ":perm"].contains (← perm.toString) do
+    return none
+  let some (rule, kind, owner) ← simpRuleRef ctx origin | return none
+  let kind := if kind == "argument" && localArgs.contains rule then "local" else kind
+  let name := (← (MessageData.withContext ctx origin).toString)
+  let direction := if name.startsWith "← " || name.startsWith "↓ ← " then "backward" else "forward"
+  let before := (← (MessageData.withContext ctx before).toString).trimAscii.toString
+  let after := (← (MessageData.withContext ctx after).toString).trimAscii.toString
+  unless !before.isEmpty && !after.isEmpty do
+    return none
+  return some <| Json.mkObj <| [
+    ("rule", toJson rule), ("ruleKind", toJson kind), ("before", toJson before),
+    ("after", toJson after), ("direction", toJson direction)
+  ] ++ (owner.map fun module => [("ruleModule", toJson module)]).getD []
+
+private partial def simpTraceEntry : MessageData → MessageData
+  | .withContext _ msg | .withNamingContext _ msg => simpTraceEntry msg
+  | msg => msg
+
+private partial def isSimpPermutationRejection : MessageData → Bool
+  | .compose lhs rhs =>
+    isSimpPermutationRejection lhs || isSimpPermutationRejection rhs
+  | .ofFormatWithInfos atom => atom.fmt.pretty == ", perm rejected "
+  | _ => false
+
+private def simpTarget (tactic : TacticInfo) :
+    Option (Option String) := do
+  let before ← tactic.goalsBefore.head?
+  let previous ← tactic.mctxBefore.findDecl? before
+  guard ((tactic.mctxBefore.getExprAssignmentCore? before).isNone &&
+    (tactic.mctxAfter.getExprAssignmentCore? before).isSome)
+  let .targets hypotheses target := Tactic.expandOptLocation tactic.stx[5] | none
+  if target && hypotheses.isEmpty then
+    return none
+  let #[hypothesis] := hypotheses | none
+  guard (!target && hypothesis.isIdent)
+  let name := hypothesis.getId
+  let old ← previous.lctx.findFromUserName? name
+  let after ← tactic.goalsAfter.head?
+  let next ← tactic.mctxAfter.findDecl? after
+  let new ← next.lctx.findFromUserName? name
+  guard (before != after && previous.type == next.type && old.type != new.type)
+  return some name.toString
+
+private def observedSimpRewrites (source : String) (messages : SimpTraceMessages)
+    (tactic : TacticInfo) (tree : InfoTree) (span : Syntax.Range) : IO (Option Json) := do
+  unless tactic.stx.isOfKind ``Parser.Tactic.simp &&
+      tactic.elaborator == ``Elab.Tactic.evalSimp &&
+      tactic.stx[2].isNone do
+    return none
+  let some location := simpTarget tactic | return none
+  let some keyword := sourceSpan source tactic.stx[0] | return none
+  let markers := (messages.getD (keyword.start.byteIdx, keyword.stop.byteIdx) #[]).filter
+    simpCompletion?
+  -- A success marker covers one execution, so reject reused source positions.
+  unless markers.size == 1 do
+    return none
+  let #[entries] := (messages.getD (span.start.byteIdx, span.stop.byteIdx) #[]).filterMap
+    simpTraceGroup? | return none
+  if entries.size > 128 then
+    return none
+  let localArgs := simpLocalArgNames tactic.stx tree
+  let mut events := #[]
+  for entry in entries do
+    let .trace data msg nested := simpTraceEntry entry | return none
+    if data.cls == `Meta.Tactic.simp.discharge then
+      -- These rewrites are about a rule's side condition, not the selected goal.
+      continue
+    unless data.cls == `Meta.Tactic.simp.rewrite && nested.isEmpty do
+      continue
+    if let some event ← simpRewriteEvent localArgs msg then
+      events := events.push event
+    else
+      let .withContext _ content := msg | return none
+      -- A final metavariable check can reject a rewrite even after logging its result.
+      -- Unknown formats (including unfolded definitions) also leave this trace ambiguous.
+      if !isSimpPermutationRejection content then
+        return none
+  if events.isEmpty then
+    return none
+  return some <| Json.mkObj <| [
+    ("source", toJson "lean-elaboration"), ("events", toJson events), ("complete", toJson false)
+  ] ++ (location.map fun name => [("location", toJson name)]).getD []
+
 /-- A simp certificate can expose a goal equality without retaining the rewrite history. -/
 private def certifiedSimpEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Option Json) := do
   unless tactic.stx.getKind == ``Parser.Tactic.simp do
@@ -638,14 +812,28 @@ private def hidesBacktracking (kind : Name) : Bool :=
     parserName.startsWith "Lean.Parser.Tactic.tacticRepeat" ||
     parserName.startsWith "Lean.Parser.Tactic.simp"
 
+private def stableSimpAncestor : Info → Bool
+  | .ofMacroExpansionInfo _ => false
+  | .ofTacticInfo tactic =>
+    let kind := tactic.stx.getKind
+    -- Only known committed sequencing forms may contain a published simplification.
+    -- Other wrappers may retry, branch, or deliberately retain abandoned InfoTree nodes.
+    kind == ``Parser.Term.byTactic || kind == `by || kind == `Lean.cdot ||
+      kind == ``calcTactic || kind == ``calcSteps || kind == nullKind ||
+      [`Lean.Parser.Tactic.case, `Lean.Parser.Tactic.case', `Lean.Parser.Tactic.focus,
+       `Lean.Parser.Tactic.paren, `Lean.Parser.Tactic.tacticHave__,
+       `Lean.Parser.Tactic.withAnnotateState].contains kind ||
+      kind.toString.startsWith "Lean.Parser.Tactic.tacticSeq"
+  | _ => true
+
 /-- Elaboration records a tree, including nested `by` blocks and branches of structured tactics. -/
 private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
-    (theoremName : Name) (tree : InfoTree) (ctx? : Option ContextInfo) :
-    IO (Array TacticNode) := do
+    (theoremName : Name) (traceMessages : SimpTraceMessages) (stableSimp : Bool)
+    (tree : InfoTree) (ctx? : Option ContextInfo) : IO (Array TacticNode) := do
   match tree with
   | .hole _ => return #[]
   | .context partialCtx inner =>
-    extractNodes source proofSpan theoremName inner (partialCtx.mergeIntoOuter? ctx?)
+    extractNodes source proofSpan theoremName traceMessages stableSimp inner (partialCtx.mergeIntoOuter? ctx?)
   | .node info inner =>
     let innerCtx? := info.updateContext? ctx?
     let mut children := #[]
@@ -656,7 +844,8 @@ private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
       | _ => false
     unless hidesChildren do
       for child in inner do
-        children := children ++ (← extractNodes source proofSpan theoremName child innerCtx?)
+        children := children ++ (← extractNodes source proofSpan theoremName traceMessages
+          (stableSimp && stableSimpAncestor info) child innerCtx?)
     let (some ctx, .ofTacticInfo tactic) := (ctx?, info) | return children
     if ctx.parentDecl?.isSome && ctx.parentDecl? != some theoremName then
       return children
@@ -680,6 +869,8 @@ private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
     let binders ← introEvidence ctx tactic
     let transitions ← goalTransitionEvidence ctx tactic
     let simpCertificate ← certifiedSimpEvidence ctx tactic
+    let simpTrace ← if stableSimp then observedSimpRewrites source traceMessages tactic tree span
+      else pure none
     let ringCertificate ← certifiedRingEvidence ctx tactic
     let (rewrites, rewriteClosed) ← rewriteEvidence source ctx tactic
     let links? ← calcLinkNodes source ctx tactic tree children
@@ -690,6 +881,7 @@ private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
       (if binders.isEmpty then [] else [("introducedBinders", toJson binders)]) ++
       (if transitions.isEmpty then [] else [("goalTransitions", toJson transitions)]) ++
       (simpCertificate.map fun evidence => [("certifiedSimplification", evidence)]).getD [] ++
+      (simpTrace.map fun evidence => [("simpRewriteTrace", evidence)]).getD [] ++
       (ringCertificate.map fun evidence => [("certifiedRingNormalization", evidence)]).getD [] ++
       (if rewrites.isEmpty then [] else [("rewriteSteps", toJson rewrites),
         ("rewriteClosesByReflexivity", toJson rewriteClosed)]) ++
@@ -804,7 +996,9 @@ unsafe def run (sourcePath theoremText : String) : IO Unit := do
   let theoremName := theoremText.toName
   let (header, parserState, headerMessages) ← Parser.parseHeader input
   rejectErrors headerMessages
-  let opts := Elab.async.set {} false
+  let opts := (Elab.async.set {} false).setBool `trace.Meta.Tactic.simp.rewrite true
+    |>.setBool `trace.Meta.Tactic.simp.discharge true
+    |>.setBool `tactic.simp.trace true
   let (env, messages) ← Elab.processHeader header opts headerMessages input (mainModule := `PalsTraceInput)
   rejectErrors messages
   let frontend ← IO.processCommands input parserState (Command.mkState env messages opts)
@@ -823,9 +1017,10 @@ unsafe def run (sourcePath theoremText : String) : IO Unit := do
   let (statementBinders, statementConclusion, statementScopeKnown, statementConcept?) ←
     statementEvidence env theoremInfo.type
       (state.infoState.trees.findSome? (initialProofScope source proofSpan ·))
+  let traceMessages := simpTraceMessages state.messages input proofSpan
   let mut nodes := #[]
   for tree in state.infoState.trees do
-    nodes := nodes ++ (← extractNodes source proofSpan theoremName tree none)
+    nodes := nodes ++ (← extractNodes source proofSpan theoremName traceMessages true tree none)
   let term :=
     if nodes.isEmpty then
       Json.mkObj (nodeFields source `term proofSpan #[] #[] #[])

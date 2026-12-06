@@ -5,11 +5,13 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pals_agent.nested_proof_explanation import render_html, render_text
 from pals_agent.proof_vocabulary import concept_phrase, declaration_term
 
 _SOURCE = """import Lean
@@ -58,6 +60,52 @@ theorem simplify_goal (x y : Nat) (h : x = y) : 0 + x = y := by
 theorem simplify_only_hypothesis (x y : Nat) (h : 0 + x = y) : x = y := by
   simp at h
   exact h
+
+theorem simplify_actual_order (x : Nat) : 0 + (x + 0) = x := by
+  simp
+
+theorem simplify_two_sites (x y : Nat) : x + 0 = x ∧ 0 + y = y := by
+  constructor
+  · simp only [Nat.add_zero]
+  · simp only [Nat.zero_add]
+
+theorem simplify_same_line (x y : Nat) (h : x = y) : 0 + (x + 0) = y := by
+  simp only [Nat.add_zero]; simp only [Nat.zero_add]
+  exact h
+
+theorem simplify_rejected_condition (b : Bool) (x : Nat) :
+    (if b = true then x + 0 else x) = x := by
+  simp only [if_pos, if_neg, Nat.add_zero, ite_self]
+
+theorem simplify_permutation (x y : Nat) : x + y = y + x := by
+  simp only [Nat.add_comm]
+
+theorem simplify_under_backtracking (x : Nat) : x + 0 = x := by
+  first
+  | (have : 0 + x = x := by simp; fail "reject this branch")
+  | exact Nat.add_zero x
+
+theorem simplify_repeated_span (x y : Nat) (h : x = y) :
+    (0 + x = y) ∧ (x + 0 = y) := by
+  constructor <;> simp only [Nat.zero_add, Nat.add_zero] <;> exact h
+
+def identityNat (x : Nat) := x
+
+theorem identityNat_if (x : Nat) (_hx : 0 + x = x) : identityNat x = x := by
+  rfl
+
+theorem simplify_nested_discharge (x : Nat) : identityNat x = x := by
+  simp only [identityNat_if, Nat.zero_add]
+
+theorem simplify_after_unicode (x y : Nat) (h : x = y) : 0 + x = y := by
+  have ź := h; simp only [Nat.zero_add]; exact ź
+
+theorem simplify_shadowed_rule (x y : Nat) (h : x = y) : x + 1 = y + 1 := by
+  have Nat.add_zero : x = y := h
+  simp only [Nat.add_zero]
+
+theorem simplify_reverse_rule (x : Nat) : x + 1 = Nat.succ x := by
+  simp only [← Nat.succ_eq_add_one]
 
 theorem transitive_equality {α : Type} (a b c : α) (hab : a = b) (hbc : b = c) : a = c := by
   exact Eq.trans hab hbc
@@ -260,7 +308,11 @@ def test_real_lean_does_not_attribute_hypothesis_simp_to_goal(
     vocabulary_source: tuple[Path, str],
 ) -> None:
     trace = _trace(vocabulary_source, "simplify_only_hypothesis")
-    assert "certifiedSimplification" not in trace["root"]["children"][0]
+    step = trace["root"]["children"][0]
+    assert "certifiedSimplification" not in step
+    assert step["simpRewriteTrace"]["location"] == "h"
+    assert step["simpRewriteTrace"]["events"][0]["rule"] == "Nat.zero_add"
+    assert "Simplify hypothesis h" in trace["explanations"][step["id"]]
 
 
 def test_real_lean_keeps_rewritten_hypothesis_separate_from_goal(
@@ -273,3 +325,115 @@ def test_real_lean_keeps_rewritten_hypothesis_separate_from_goal(
     assert rewrite["goalBefore"] == "a = c"
     assert rewrite["goalAfter"] == "b = c"
     assert "hypothesis hac" in trace["explanations"][step["id"]]
+
+
+def _proof_steps(nodes: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    for node in nodes:
+        yield node
+        yield from _proof_steps(node["children"])
+
+
+def test_real_lean_renders_the_observed_simp_order(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_actual_order")
+    step = trace["root"]["children"][0]
+    events = step["simpRewriteTrace"]["events"]
+    assert [(event["rule"], event["before"], event["after"]) for event in events[:2]] == [
+        ("Nat.add_zero", "x + 0", "x"),
+        ("Nat.zero_add", "0 + x", "x"),
+    ]
+    assert "Nat.add_zero" not in step["certifiedSimplification"]["certificateLemmas"]
+    wording = "Using Nat.add_zero, rewrite x + 0 as x."
+    assert wording in render_text(trace)
+    assert wording in render_html(trace)
+
+
+def test_real_lean_keeps_simp_events_with_their_call(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_two_sites")
+    steps = [node for node in _proof_steps(trace["root"]["children"]) if node["kind"] == "simp"]
+    assert [[event["rule"] for event in node["simpRewriteTrace"]["events"]] for node in steps] == [
+        ["Nat.add_zero", "eq_self"],
+        ["Nat.zero_add", "eq_self"],
+    ]
+
+
+def test_real_lean_does_not_export_events_from_backtracking(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_under_backtracking")
+    assert all("simpRewriteTrace" not in node for node in _proof_steps(trace["root"]["children"]))
+
+
+def test_real_lean_distinguishes_simp_calls_on_one_line(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_same_line")
+    steps = [node for node in _proof_steps(trace["root"]["children"]) if node["kind"] == "simp"]
+    assert [[item["rule"] for item in step["simpRewriteTrace"]["events"]] for step in steps] == [
+        ["Nat.add_zero"],
+        ["Nat.zero_add"],
+    ]
+
+
+def test_real_lean_does_not_export_failed_simp_conditions(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_rejected_condition")
+    step = trace["root"]["children"][0]
+    rules = [item["rule"] for item in step["simpRewriteTrace"]["events"]]
+    assert "Nat.add_zero" in rules and "ite_self" in rules
+    assert "if_pos" not in rules and "if_neg" not in rules
+
+
+def test_real_lean_does_not_export_rejected_permutations(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_permutation")
+    step = trace["root"]["children"][0]
+    rewrites = step["simpRewriteTrace"]["events"]
+    assert [event["rule"] for event in rewrites] == ["Nat.add_comm", "eq_self"]
+
+
+def test_real_lean_omits_ambiguous_repeated_simp_span(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_repeated_span")
+    assert all("simpRewriteTrace" not in node for node in _proof_steps(trace["root"]["children"]))
+
+
+def test_real_lean_keeps_discharge_rewrites_out_of_the_main_trace(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_nested_discharge")
+    rules = [item["rule"] for item in trace["root"]["children"][0]["simpRewriteTrace"]["events"]]
+    assert "identityNat_if" in rules
+    assert "Nat.zero_add" not in rules
+
+
+def test_real_lean_locates_simp_after_unicode_on_the_same_line(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_after_unicode")
+    simp = next(node for node in _proof_steps(trace["root"]["children"]) if node["kind"] == "simp")
+    assert simp["source"] == "simp only [Nat.zero_add]"
+    assert simp["simpRewriteTrace"]["events"][0]["rule"] == "Nat.zero_add"
+
+
+def test_real_lean_does_not_attribute_shadowed_simp_argument_to_an_import(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_shadowed_rule")
+    step = next(node for node in _proof_steps(trace["root"]["children"]) if node["kind"] == "simp")
+    event = step["simpRewriteTrace"]["events"][0]
+    assert (event["rule"], event["before"], event["after"]) == ("Nat.add_zero", "x", "y")
+    assert event["ruleKind"] in {"argument", "local"}
+    assert "ruleModule" not in event
+
+
+def test_real_lean_records_a_reversed_simp_rule(vocabulary_source: tuple[Path, str]) -> None:
+    trace = _trace(vocabulary_source, "simplify_reverse_rule")
+    event = trace["root"]["children"][0]["simpRewriteTrace"]["events"][0]
+    assert (event["rule"], event["direction"]) == ("Nat.succ_eq_add_one", "backward")

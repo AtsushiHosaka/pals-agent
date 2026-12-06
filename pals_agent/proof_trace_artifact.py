@@ -72,6 +72,7 @@ def build_proof_trace_artifact(
             "calcLinksKnown",
             "claim",
             "certifiedSimplification",
+            "simpRewriteTrace",
             "certifiedRingNormalization",
         ):
             if key in node:

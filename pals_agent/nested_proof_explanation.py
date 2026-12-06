@@ -257,6 +257,19 @@ def _rewrite_explanation(node: dict[str, Any]) -> str:
     return " ".join(sentences)
 
 
+def _simp_rewrite_text(event: dict[str, Any]) -> str:
+    direction = " in reverse" if event.get("direction") == "backward" else ""
+    rule = event["rule"]
+    kind = event.get("ruleKind")
+    if kind == "local":
+        reference = f"hypothesis {rule}"
+    elif kind == "argument":
+        reference = f"the simp argument {rule}"
+    else:
+        reference = rule
+    return f"Using {reference}{direction}, rewrite {event['before']} as {event['after']}."
+
+
 def _step_explanation(
     kind: str, node: dict[str, Any], inference: dict[str, Any] | None
 ) -> tuple[str, str]:
@@ -304,9 +317,13 @@ def _step_explanation(
         sentences = [f"Simplifying the goal {before} reduces it to {after}."]
         if certificate.get("closesGoal"):
             sentences.append("This closes the goal.")
-        if lemmas := certificate.get("certificateLemmas"):
+        if not node.get("simpRewriteTrace") and (lemmas := certificate.get("certificateLemmas")):
             sentences.append(f"The certificate uses {_english_list(lemmas)}.")
         return " ".join(sentences), "opaque"
+    if simp_trace := node.get("simpRewriteTrace"):
+        if hypothesis := simp_trace.get("location"):
+            return f"Simplify hypothesis {hypothesis} using the recorded rewrites.", "opaque"
+        return "Simplify using the recorded rewrites.", "opaque"
     if ring := node.get("certifiedRingNormalization"):
         return (
             f"Both ({ring['left']}) and ({ring['right']}) normalize to the same expression, "
@@ -388,6 +405,13 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
         ):
             if key in node:
                 step[key] = node[key]
+        if simp_trace := node.get("simpRewriteTrace"):
+            step["simpRewriteTrace"] = {
+                **simp_trace,
+                "events": [
+                    {**event, "text": _simp_rewrite_text(event)} for event in simp_trace["events"]
+                ],
+            }
         return step
 
     nodes = raw["nodes"]
@@ -448,9 +472,15 @@ def _render_node(node: dict[str, Any], explanations: dict[str, str]) -> str:
         goals = "\n\n".join(node[key])
         value = f"<pre>{html.escape(goals)}</pre>" if goals else "<p>No goals.</p>"
         states += f"<h3>{label}</h3>{value}"
+    simplification = ""
+    if simp_trace := node.get("simpRewriteTrace"):
+        items = "".join(f"<li>{html.escape(event['text'])}</li>" for event in simp_trace["events"])
+        simplification = (
+            f"<details><summary>Simplifier rewrites</summary><ol>{items}</ol></details>"
+        )
     return (
         f'<details id="{node_id}"><summary>{wording}</summary>'
-        f"{children}{dependencies}<details><summary>Lean evidence</summary>"
+        f"{simplification}{children}{dependencies}<details><summary>Lean evidence</summary>"
         f"<pre><code>{source}</code></pre>{declaration}{states}</details></details>"
     )
 
@@ -462,7 +492,7 @@ def render_html(trace: dict[str, Any]) -> str:
     preamble = "".join(f"<p>{html.escape(sentence)}</p>" for sentence in trace["preamble"])
     notice = ""
     if trace["expositionStatus"] == "partial":
-        notice = "<p>Some steps are available only as Lean evidence.</p>"
+        notice = "<p>Some steps have partial explanations. See their Lean evidence for details.</p>"
     steps = "".join(_render_node(node, trace["explanations"]) for node in trace["root"]["children"])
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
@@ -486,11 +516,15 @@ def render_text(trace: dict[str, Any]) -> str:
     def add_steps(nodes: list[dict[str, Any]], depth: int) -> None:
         for node in nodes:
             lines.append("  " * depth + trace["explanations"][node["id"]])
+            for event in node.get("simpRewriteTrace", {}).get("events", ()):
+                lines.append("  " * (depth + 1) + event["text"])
             add_steps(node["children"], depth + 1)
 
     add_steps(trace["root"]["children"], 0)
     if trace["expositionStatus"] == "partial":
-        lines.extend(("", "Some steps are available only as Lean evidence."))
+        lines.extend(
+            ("", "Some steps have partial explanations. See their Lean evidence for details.")
+        )
     return "\n".join(lines) + "\n"
 
 

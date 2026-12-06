@@ -289,7 +289,7 @@ def test_real_lean_cli_renders_opaque_automation(tmp_path: Path, native_lean: st
     assert "<summary" in rendered
     assert "sum_bound" in rendered
     assert "omega" in rendered
-    assert "Some steps are available only as Lean evidence." in rendered
+    assert "Some steps have partial explanations. See their Lean evidence for details." in rendered
 
 
 def test_real_lean_does_not_display_abandoned_alternatives(native_lean: str) -> None:
