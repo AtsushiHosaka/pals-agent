@@ -1,0 +1,717 @@
+{
+  "schemaVersion": "pals.proof-vocabulary.v1",
+  "concepts": {
+    "Function.Injective": {
+      "en": "injectivity",
+      "ja": "単射性",
+      "template": "{0} is injective",
+      "arity": 1,
+      "moduleRoot": "Init"
+    },
+    "Function.Surjective": {
+      "en": "surjectivity",
+      "ja": "全射性",
+      "template": "{0} is surjective",
+      "arity": 1,
+      "moduleRoot": "Init"
+    },
+    "Function.Bijective": {
+      "en": "bijectivity",
+      "ja": "全単射性",
+      "template": "{0} is bijective",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "Monotone": {
+      "en": "order preservation",
+      "ja": "単調性",
+      "template": "{0} is order-preserving",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "Antitone": {
+      "en": "order reversal",
+      "ja": "反単調性",
+      "template": "{0} is order-reversing",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "StrictMono": {
+      "en": "strict order preservation",
+      "ja": "狭義単調性",
+      "template": "{0} is strictly order-preserving",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "StrictAnti": {
+      "en": "strict order reversal",
+      "ja": "狭義反単調性",
+      "template": "{0} is strictly order-reversing",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "Continuous": {
+      "en": "continuity",
+      "ja": "連続性",
+      "template": "{0} is continuous",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "ContinuousAt": {
+      "en": "continuity at a point",
+      "ja": "点での連続性",
+      "template": "{0} is continuous at {1}",
+      "arity": 2,
+      "moduleRoot": "Mathlib"
+    },
+    "ContinuousOn": {
+      "en": "continuity on a set",
+      "ja": "集合上の連続性",
+      "template": "{0} is continuous on {1}",
+      "arity": 2,
+      "moduleRoot": "Mathlib"
+    },
+    "ContinuousWithinAt": {
+      "en": "continuity within a set at a point",
+      "ja": "集合内の点での連続性",
+      "template": "{0} is continuous at {2} within {1}",
+      "arity": 3,
+      "moduleRoot": "Mathlib"
+    },
+    "UniformContinuous": {
+      "en": "uniform continuity",
+      "ja": "一様連続性",
+      "template": "{0} is uniformly continuous",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "Differentiable": {
+      "en": "differentiability",
+      "ja": "微分可能性",
+      "template": "{1} is differentiable over {0}",
+      "arity": 2,
+      "moduleRoot": "Mathlib"
+    },
+    "DifferentiableAt": {
+      "en": "differentiability at a point",
+      "ja": "点での微分可能性",
+      "template": "{1} is differentiable at {2} over {0}",
+      "arity": 3,
+      "moduleRoot": "Mathlib"
+    },
+    "DifferentiableOn": {
+      "en": "differentiability on a set",
+      "ja": "集合上の微分可能性",
+      "template": "{1} is differentiable on {2} over {0}",
+      "arity": 3,
+      "moduleRoot": "Mathlib"
+    },
+    "DifferentiableWithinAt": {
+      "en": "differentiability within a set at a point",
+      "ja": "集合内の点での微分可能性",
+      "template": "{1} is differentiable at {3} within {2} over {0}",
+      "arity": 4,
+      "moduleRoot": "Mathlib"
+    },
+    "HasDerivAt": {
+      "en": "derivative at a point",
+      "ja": "点での導関数の値",
+      "template": "the derivative of {0} at {2} is {1}",
+      "arity": 3,
+      "moduleRoot": "Mathlib"
+    },
+    "IsCompact": {
+      "en": "compactness",
+      "ja": "コンパクト性",
+      "template": "{0} is compact",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "IsClosed": {
+      "en": "closedness",
+      "ja": "閉集合",
+      "template": "{0} is closed",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "IsOpen": {
+      "en": "openness",
+      "ja": "開集合",
+      "template": "{0} is open",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "IsClopen": {
+      "en": "clopen set",
+      "ja": "開かつ閉な集合",
+      "template": "{0} is both open and closed",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "IsHomeomorph": {
+      "en": "homeomorphism",
+      "ja": "同相写像",
+      "template": "{0} is a homeomorphism",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "T2Space": {
+      "en": "Hausdorff space",
+      "ja": "ハウスドルフ空間",
+      "template": "{0} is Hausdorff",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "ConnectedSpace": {
+      "en": "connected space",
+      "ja": "連結空間",
+      "template": "{0} is a connected topological space",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "IsConnected": {
+      "en": "connected set",
+      "ja": "連結集合",
+      "template": "{0} is connected",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "Finite": {
+      "en": "finite type",
+      "ja": "有限型",
+      "template": "{0} is finite",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "Nonempty": {
+      "en": "nonempty type",
+      "ja": "空でない型",
+      "template": "{0} is nonempty",
+      "arity": 1,
+      "moduleRoot": "Init"
+    },
+    "FiniteDimensional": {
+      "en": "finite-dimensional space",
+      "ja": "有限次元空間",
+      "template": "{1} is finite-dimensional over {0}",
+      "arity": 2,
+      "moduleRoot": "Mathlib"
+    },
+    "IsAlgClosed": {
+      "en": "algebraically closed field",
+      "ja": "代数閉体",
+      "template": "{0} is algebraically closed",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "IsReduced": {
+      "en": "reduced",
+      "ja": "被約性",
+      "template": "{0} is reduced",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "IsIdempotentElem": {
+      "en": "idempotent element",
+      "ja": "冪等元",
+      "template": "{0} is idempotent",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "Bornology.IsBounded": {
+      "en": "bounded set",
+      "ja": "有界集合",
+      "template": "{0} is bounded",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "HasSubset.Subset": {
+      "en": "set inclusion",
+      "ja": "集合の包含",
+      "template": null,
+      "arity": 2,
+      "moduleRoot": "Init"
+    },
+    "Set.Subset": {
+      "en": "set inclusion",
+      "ja": "集合の包含",
+      "template": null,
+      "arity": 2,
+      "moduleRoot": "Mathlib"
+    },
+    "Membership.mem": {
+      "en": "set membership",
+      "ja": "集合への所属",
+      "template": null,
+      "arity": 2,
+      "moduleRoot": "Init"
+    },
+    "Module.Finite": {
+      "en": "finitely generated module",
+      "ja": "有限生成加群",
+      "template": "{1} is finitely generated over {0}",
+      "arity": 2,
+      "moduleRoot": "Mathlib"
+    },
+    "CompactSpace": {
+      "en": "compact space",
+      "ja": "コンパクト空間",
+      "arity": 1,
+      "template": "{0} is a compact topological space",
+      "moduleRoot": "Mathlib"
+    },
+    "CategoryTheory.CommSq": {
+      "en": "commutative square",
+      "ja": "可換四角形",
+      "template": "the square with edges {0}, {1}, {2}, and {3} commutes",
+      "arity": 4,
+      "moduleRoot": "Mathlib"
+    },
+    "Function.LeftInverse": {
+      "en": "left inverse",
+      "ja": "左逆写像",
+      "template": "{0} is a left inverse of {1}",
+      "arity": 2,
+      "moduleRoot": "Init"
+    },
+    "Function.RightInverse": {
+      "en": "right inverse",
+      "ja": "右逆写像",
+      "template": "{0} is a right inverse of {1}",
+      "arity": 2,
+      "moduleRoot": "Init"
+    },
+    "Nontrivial": {
+      "en": "nontrivial",
+      "ja": "非自明",
+      "template": "{0} is nontrivial",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "IsClosedMap": {
+      "en": "closed map",
+      "ja": "閉写像",
+      "template": "{0} is a closed map",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    }
+  },
+  "declarations": {
+    "Classical.em": {
+      "en": "Law of excluded middle",
+      "ja": "排中律",
+      "moduleRoot": "Init",
+      "kind": "name"
+    },
+    "propext": {
+      "en": "Propositional extensionality",
+      "ja": "命題外延性",
+      "moduleRoot": "Init",
+      "kind": "name"
+    },
+    "Eq.symm": {
+      "en": "symmetry of equality",
+      "ja": "等号の対称性",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "Eq.trans": {
+      "en": "transitivity of equality",
+      "ja": "等号の推移性",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "congrArg": {
+      "en": "apply the same function to equal arguments",
+      "ja": "等しい引数に同じ関数を適用",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "And.intro": {
+      "en": "conjunction introduction",
+      "ja": "連言の導入",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "Or.inl": {
+      "en": "left disjunct introduction",
+      "ja": "左側の選言の導入",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "Or.inr": {
+      "en": "right disjunct introduction",
+      "ja": "右側の選言の導入",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "False.elim": {
+      "en": "falsehood elimination",
+      "ja": "矛盾からの導出",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "Exists.intro": {
+      "en": "existential introduction",
+      "ja": "存在の導入",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "Iff.mp": {
+      "en": "forward direction of the equivalence",
+      "ja": "同値の順方向",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "Iff.mpr": {
+      "en": "reverse direction of the equivalence",
+      "ja": "同値の逆方向",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "Iff.trans": {
+      "en": "transitivity of equivalence",
+      "ja": "同値の推移性",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "Nat.le_ceil": {
+      "en": "the natural ceiling is an upper bound",
+      "ja": "自然数値の切り上げによる上界",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Set.Subset.antisymm": {
+      "en": "antisymmetry of set inclusion",
+      "ja": "集合の包含の反対称性",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Set.Subset.trans": {
+      "en": "transitivity of set inclusion",
+      "ja": "集合の包含の推移性",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Set.image_inter": {
+      "en": "an injective map preserves binary intersections",
+      "ja": "単射は二集合の共通部分を保つ",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Set.image_inter_subset": {
+      "en": "image of the intersection is contained in the intersection of the images",
+      "ja": "共通部分の像から像の共通部分への包含",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Set.mem_univ": {
+      "en": "membership in the universal set",
+      "ja": "全体集合への所属",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Equiv.apply_symm_apply": {
+      "en": "an equivalence undoes its inverse",
+      "ja": "同値写像と逆写像の合成",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Equiv.trans": {
+      "en": "composition of equivalences",
+      "ja": "同値写像の合成",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Subtype.ext": {
+      "en": "subtype extensionality",
+      "ja": "部分型の外延性",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "LinearMap.finrank_range_add_finrank_ker": {
+      "en": "rank-nullity theorem",
+      "ja": "階数と核の次元の公式",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "IsCompact.isClosed": {
+      "en": "compact subsets of a Hausdorff space are closed",
+      "ja": "ハウスドルフ空間のコンパクト部分集合は閉",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Homeomorph.continuous": {
+      "en": "a homeomorphism is continuous",
+      "ja": "同相写像の連続性",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Continuous.comp": {
+      "en": "continuity of a composition",
+      "ja": "合成写像の連続性",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "ContinuousAt.comp": {
+      "en": "continuity of a composition at a point",
+      "ja": "合成写像の点での連続性",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Differentiable.continuous": {
+      "en": "differentiability implies continuity",
+      "ja": "微分可能なら連続",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Differentiable.inv": {
+      "en": "differentiability of the reciprocal for a nowhere-zero function",
+      "ja": "零点のない関数の逆数の微分可能性",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Differentiable.apply_eq_apply_of_bounded": {
+      "en": "Liouville's theorem",
+      "ja": "リウヴィルの定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "one_div_lt_one_div_of_lt": {
+      "en": "reciprocals reverse strict inequalities on positive elements",
+      "ja": "正の元の逆数は不等号の向きを逆にする",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Odd.pow_neg": {
+      "en": "an odd power of a negative element is negative",
+      "ja": "負の元の奇数べきは負",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "pow_pos": {
+      "en": "powers of a positive element are positive",
+      "ja": "正の元のべきは正",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "inv_injective": {
+      "en": "injectivity of group inversion",
+      "ja": "群の逆元を取る写像の単射性",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Cardinal.cantor": {
+      "en": "Cantor's theorem",
+      "ja": "カントールの定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "BrauerGroup.eq_one_of_isAlgClosed": {
+      "en": "triviality of the Brauer group over an algebraically closed field",
+      "ja": "代数閉体のブラウアー群は自明",
+      "moduleRoot": "StacksCore",
+      "kind": "description"
+    },
+    "exists_deriv_eq_slope": {
+      "en": "Mean value theorem (derivative form)",
+      "ja": "平均値の定理（導関数）",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "intermediate_value_uIcc": {
+      "en": "Intermediate value theorem",
+      "ja": "中間値の定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "Metric.continuousAt_iff": {
+      "en": "epsilon-delta characterization of continuity at a point",
+      "ja": "点での連続性のε-δによる特徴付け",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Metric.isCompact_iff_isClosed_bounded": {
+      "en": "Heine–Borel theorem in proper Hausdorff spaces",
+      "ja": "固有空間でのハイネ・ボレルの定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "isCompact_univ_pi": {
+      "en": "Tychonoff's theorem for compact sets",
+      "ja": "コンパクト集合に対するチコノフの定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "LinearMap.quotKerEquivRange": {
+      "en": "First isomorphism theorem for modules",
+      "ja": "加群の第一同型定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "CategoryTheory.yonedaLemma": {
+      "en": "Yoneda lemma",
+      "ja": "米田の補題",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "CategoryTheory.yonedaEquiv": {
+      "en": "Yoneda correspondence at an object and a presheaf",
+      "ja": "対象と前層を固定した米田対応",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Ideal.quotientInfRingEquivPiQuotient": {
+      "en": "Chinese remainder theorem for pairwise comaximal ideals",
+      "ja": "互いに素なイデアルに対する中国剰余定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "Submodule.exists_sub_one_mem_and_smul_eq_zero_of_fg_of_le_smul": {
+      "en": "Nakayama's lemma in annihilator form",
+      "ja": "中山の補題（零化元を得る形）",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "Polynomial.isNoetherianRing": {
+      "en": "Hilbert basis theorem for one variable",
+      "ja": "ヒルベルトの基底定理（一変数）",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "Ideal.radical_eq_sInf": {
+      "en": "radical as an intersection of prime ideals",
+      "ja": "根基の素イデアルによる表示",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "HasDerivAt.comp": {
+      "en": "chain rule",
+      "ja": "連鎖律",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "HasDerivAt.mul": {
+      "en": "product rule",
+      "ja": "積の微分法",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "IsConnected.image": {
+      "en": "a continuous image of a connected set is connected",
+      "ja": "連結集合の連続像は連結",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Submodule.eq_bot_of_le_smul_of_isNilpotent": {
+      "en": "Nakayama's lemma (nilpotent ideal form)",
+      "ja": "中山の補題（冪零イデアル版）",
+      "moduleRoot": "StacksCore",
+      "kind": "name",
+      "reference": "https://stacks.math.columbia.edu/tag/00DV"
+    },
+    "LinearMap.surjective_of_surjective_comp_mkQ_of_isNilpotent": {
+      "en": "surjectivity lifts modulo a nilpotent ideal",
+      "ja": "冪零イデアルの商での全射性は元に持ち上がる",
+      "moduleRoot": "StacksCore",
+      "kind": "name"
+    },
+    "Pi.compactSpace": {
+      "en": "Tychonoff's theorem",
+      "ja": "チコノフの定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "generalized_tube_lemma": {
+      "en": "tube lemma for compact subsets",
+      "ja": "コンパクト部分集合に対するチューブ補題",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "compactSpace_generateFrom": {
+      "en": "Alexander subbase theorem",
+      "ja": "アレクサンダーの準開基定理",
+      "moduleRoot": "Mathlib",
+      "kind": "name"
+    },
+    "PrimeSpectrum.connectedSpace_iff_isIdempotentElem": {
+      "en": "connectedness of the prime spectrum via idempotents",
+      "ja": "冪等元による素スペクトルの連結性の判定",
+      "moduleRoot": "StacksCore",
+      "kind": "description",
+      "reference": "https://stacks.math.columbia.edu/tag/00EF"
+    },
+    "CategoryTheory.Category.assoc": {
+      "en": "associativity of morphism composition",
+      "ja": "射の合成の結合則",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "CategoryTheory.Category.id_comp": {
+      "en": "left identity for morphism composition",
+      "ja": "射の合成の左単位元則",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "CategoryTheory.Category.comp_id": {
+      "en": "right identity for morphism composition",
+      "ja": "射の合成の右単位元則",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "CategoryTheory.CommSq.w": {
+      "en": "commutativity of the square",
+      "ja": "四角形の可換性",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "IsCompact.image": {
+      "en": "the continuous image of a compact set is compact",
+      "ja": "コンパクト集合の連続像はコンパクト",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "Set.mem_inter_iff": {
+      "en": "membership in an intersection",
+      "ja": "共通部分への所属",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "Set.mem_union": {
+      "en": "membership in a union",
+      "ja": "和集合への所属",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "Set.mem_image": {
+      "en": "membership in the image of a set",
+      "ja": "集合の像への所属",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "Set.ext": {
+      "en": "set extensionality",
+      "ja": "集合の外延性",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "Function.Injective.comp": {
+      "en": "a composition of injective functions is injective",
+      "ja": "単射の合成は単射",
+      "kind": "description",
+      "moduleRoot": "Init"
+    },
+    "Function.Surjective.comp": {
+      "en": "a composition of surjective functions is surjective",
+      "ja": "全射の合成は全射",
+      "kind": "description",
+      "moduleRoot": "Init"
+    },
+    "Function.Bijective.comp": {
+      "en": "a composition of bijective functions is bijective",
+      "ja": "全単射の合成は全単射",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    }
+  }
+}

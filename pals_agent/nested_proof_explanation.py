@@ -15,7 +15,11 @@ from itertools import groupby
 from pathlib import Path
 from typing import Any
 
-_EXTRACTOR = Path(__file__).resolve().parents[1] / "tools" / "ProofTrace.lean"
+from pals_agent.proof_vocabulary import concept_phrase, declaration_term
+
+_EXTRACTOR = Path(__file__).resolve().parent / "_lean" / "ProofTrace.lean"
+if not _EXTRACTOR.is_file():
+    _EXTRACTOR = Path(__file__).resolve().parents[1] / "tools" / "ProofTrace.lean"
 
 _ENGLISH = {
     "apply": "Use the displayed rule.",
@@ -47,10 +51,6 @@ _ENGLISH = {
     "use": "Choose the displayed witness.",
 }
 _AUTOMATION = {"aesop", "decide", "grind", "linarith", "omega", "ring", "simp", "simpa"}
-_DECLARATION_NAMES = {
-    "Classical.em": "Law of excluded middle",
-    "propext": "Propositional extensionality",
-}
 _DOCUMENTED_NAME = re.compile(
     r"^(?:the +)?\*\*([\w ’'–-]{1,100})\*\*(?:\s*[:.]|\s*$)", re.IGNORECASE
 )
@@ -107,8 +107,16 @@ def _display_inference(inference: dict[str, Any], *, imported_names_only: bool) 
         return evidence
     if imported_names_only and inference.get("ruleOrigin") != "imported":
         return evidence
-    if name := _DECLARATION_NAMES.get(inference["rule"]):
-        return {**evidence, "displayName": name, "displayNameSource": "catalog"}
+    term = declaration_term(inference["rule"], inference.get("ruleModule", ""))
+    if term:
+        return {
+            **evidence,
+            "displayName": term["en"],
+            "displayNameJa": term["ja"],
+            "displayNameKind": term["kind"],
+            "displayNameSource": "catalog",
+            **({"displayNameReference": term["reference"]} if "reference" in term else {}),
+        }
     title = _DOCUMENTED_NAME.match(inference.get("ruleDoc", "").strip())
     if title and _NAME_ENDING.search(title[1]):
         return {**evidence, "displayName": title[1], "displayNameSource": "docstring"}
@@ -123,18 +131,23 @@ def _english_list(premises: list[str]) -> str:
     return ", ".join(premises[:-1]) + ", and " + premises[-1]
 
 
-def _binder_sentences(binders: list[dict[str, str]]) -> list[str]:
+def _binder_sentences(binders: list[dict[str, Any]]) -> list[str]:
     sentences: list[str] = []
     for kind, group in groupby(binders, key=lambda binder: binder["kind"]):
         if kind == "assumption":
-            assumptions = _english_list([binder["type"] for binder in group])
+            assumptions = _english_list(
+                [concept_phrase(binder.get("concept"), binder["type"]) for binder in group]
+            )
             sentences.append(f"Assume {assumptions}.")
         elif kind == "definition":
             for binder in group:
                 sentences.append(f"Set {binder['name']} = {binder['value']}.")
         elif kind == "instance":
             for binder in group:
-                sentences.append(f"Assume an instance of {binder['type']}.")
+                phrase = concept_phrase(binder.get("concept"), "")
+                sentences.append(
+                    f"Assume {phrase}." if phrase else f"Assume an instance of {binder['type']}."
+                )
         else:
             typed_groups = groupby(
                 group, key=lambda binder: (binder["type"], binder.get("setElementType"))
@@ -156,8 +169,14 @@ def _binder_sentences(binders: list[dict[str, str]]) -> list[str]:
 
 
 def _inference_explanation(kind: str, inference: dict[str, Any]) -> str:
-    conclusion = inference["conclusion"]
-    premises = inference["premises"]
+    raw_conclusion = inference["conclusion"]
+    conclusion = concept_phrase(inference.get("conclusionConcept"), raw_conclusion)
+    concepts = inference.get("premiseConcepts", [])
+    raw_premises = inference["premises"]
+    premises = [
+        concept_phrase(concepts[index] if index < len(concepts) else None, premise)
+        for index, premise in enumerate(raw_premises)
+    ]
     function = inference.get("injectiveFunction")
     complete = inference.get("complete", False)
     sufficient = inference.get("premisesSuffice", False)
@@ -168,15 +187,25 @@ def _inference_explanation(kind: str, inference: dict[str, Any]) -> str:
         return f"By injectivity of {function}, we obtain {conclusion} from {premise}."
     if complete and inference.get("assumption"):
         return f"By hypothesis, {conclusion}."
-    if rule_claim := inference.get("ruleClaim"):
+    uses_prose = conclusion != raw_conclusion or premises != raw_premises
+    if raw_claim := inference.get("ruleClaim"):
+        rule_claim = concept_phrase(inference.get("ruleClaimConcept"), raw_claim)
         premises = list(dict.fromkeys([rule_claim, *premises]))
+        uses_prose = uses_prose or rule_claim != raw_claim
     if complete:
-        if premises:
+        if uses_prose and premises:
+            statement = f"Since {_english_list(premises)}, we conclude that {conclusion}"
+        elif premises:
             statement = f"From {_english_list(premises)}, we obtain {conclusion}"
+        elif uses_prose:
+            statement = f"We conclude that {conclusion}"
         else:
             statement = f"We obtain {conclusion}"
     elif kind == "apply" and sufficient and premises:
-        statement = f"To show {conclusion}, it suffices to show {_english_list(premises)}"
+        that = "that " if uses_prose else ""
+        statement = (
+            f"To show {that}{conclusion}, it suffices to show {that}{_english_list(premises)}"
+        )
     else:
         return ""
     name = inference.get("displayName")
@@ -202,6 +231,14 @@ def _step_explanation(
         return f"Establish the intermediate claim {claims[0]} (see Lean evidence).", "opaque"
     if kind in {"intro", "intros"} and node.get("introducedBinders"):
         return " ".join(_binder_sentences(node["introducedBinders"])), "described"
+    if transitions := node.get("goalTransitions"):
+        cases = []
+        for index, transition in enumerate(transitions, start=1):
+            sentences = [f"Case {index}."] if len(transitions) > 1 else []
+            sentences.extend(_binder_sentences(transition["introducedBinders"]))
+            target = concept_phrase(transition.get("concept"), transition["conclusion"])
+            cases.append(" ".join([*sentences, f"It remains to show that {target}."]))
+        return " ".join(cases), status
     if kind in {"case", "case'", "cdot"} and before:
         return f"In this branch, prove {before}.", status
     if kind in {"rwSeq", "rewriteSeq"} and before and after and before != after:
@@ -265,8 +302,9 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
         }
         if inference is not None:
             step["inference"] = inference
-        if "introducedBinders" in node:
-            step["introducedBinders"] = node["introducedBinders"]
+        for key in ("introducedBinders", "goalTransitions"):
+            if key in node:
+                step[key] = node[key]
         return step
 
     nodes = raw["nodes"]
@@ -278,7 +316,8 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
 
     preamble = _binder_sentences(raw.get("statementBinders", []))
     if conclusion := raw.get("statementConclusion"):
-        preamble.append(f"We will show that {conclusion}.")
+        target = concept_phrase(raw.get("statementConclusionConcept"), conclusion)
+        preamble.append(f"We will show that {target}.")
     trace = {
         "schemaVersion": 1,
         "sourceSha256": hashlib.sha256(source).hexdigest(),
@@ -288,6 +327,7 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
         "language": "en",
         "statementBinders": raw.get("statementBinders", []),
         "statementConclusion": conclusion or "",
+        "statementConclusionConcept": raw.get("statementConclusionConcept"),
         "preamble": preamble,
         "expositionStatus": (
             "partial"

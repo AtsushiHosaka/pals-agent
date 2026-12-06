@@ -1,0 +1,180 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pals_agent.proof_vocabulary import concept_phrase, declaration_term
+
+_SOURCE = """import Lean
+
+theorem composition_factor_properties {α β γ : Type} (f : α → β) (g : β → γ)
+    (hi : Function.Injective (g ∘ f)) (hs : Function.Surjective (g ∘ f)) :
+    Function.Injective f ∧ Function.Surjective g := by
+  constructor
+  · intro a b h
+    exact hi (congrArg g h)
+  · intro y
+    obtain ⟨x, hx⟩ := hs y
+    exact ⟨f x, hx⟩
+
+theorem swap_cases (P Q : Prop) (h : P ∨ Q) : Q ∨ P := by
+  rcases h with hp | hq
+  · exact Or.inr hp
+  · exact Or.inl hq
+
+theorem transitive_equality {α : Type} (a b c : α) (hab : a = b) (hbc : b = c) : a = c := by
+  exact Eq.trans hab hbc
+
+def Continuous {α β : Type} (_ : α → β) : Prop := True
+
+theorem source_definition_keeps_its_name {α β : Type} (f : α → β)
+    (h : Continuous f) : Continuous f := by
+  exact h
+"""
+
+
+@pytest.mark.parametrize(
+    ("term", "module", "arguments", "expected"),
+    [
+        ("Function.Injective", "Init.Core", ["f"], "f is injective"),
+        ("Function.Surjective", "Init.Core", ["f"], "f is surjective"),
+        ("Function.Bijective", "Mathlib.Logic.Function.Defs", ["f"], "f is bijective"),
+        ("ContinuousAt", "Mathlib.Topology.Defs.Basic", ["f", "x"], "f is continuous at x"),
+        ("Membership.mem", "Init.Prelude", ["x", "s"], "x ∈ s"),
+        ("HasSubset.Subset", "Init.Prelude", ["s", "t"], "s ⊆ t"),
+    ],
+)
+def test_concept_phrase(term: str, module: str, arguments: list[str], expected: str) -> None:
+    fallback = expected if term in {"Membership.mem", "HasSubset.Subset"} else "Lean proposition"
+    assert concept_phrase({"id": term, "module": module, "args": arguments}, fallback) == expected
+
+
+@pytest.mark.parametrize(
+    ("module", "arguments"),
+    [
+        ("PalsTraceInput", ["f", "x"]),
+        ("MathlibUnverified.Topology", ["f", "x"]),
+        ("Init.Core", ["f", "x"]),
+        ("Mathlib.Topology.Defs.Basic", ["f"]),
+    ],
+)
+def test_concept_phrase_requires_known_origin_and_arity(module: str, arguments: list[str]) -> None:
+    evidence = {"id": "ContinuousAt", "module": module, "args": arguments}
+    assert concept_phrase(evidence, "ContinuousAt f x") == "ContinuousAt f x"
+
+
+def test_declaration_names_require_an_imported_module_with_the_right_root() -> None:
+    assert declaration_term("Classical.em", "Init.Classical") == {
+        "en": "Law of excluded middle",
+        "ja": "排中律",
+        "kind": "name",
+        "moduleRoot": "Init",
+    }
+    assert declaration_term("Eq.trans", "Init.Prelude") == {
+        "en": "transitivity of equality",
+        "ja": "等号の推移性",
+        "kind": "description",
+        "moduleRoot": "Init",
+    }
+    assert declaration_term("Classical.em", "PalsTraceInput") is None
+    assert declaration_term("Classical.em", "Mathlib.Logic.Basic") is None
+    assert declaration_term("Eq.trans", "InitLookalike.Prelude") is None
+
+
+@pytest.fixture(scope="module")
+def vocabulary_source(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    configured = os.environ.get("PALS_NESTED_PROOF_TEST_LEAN")
+    lean = configured or shutil.which("lean")
+    if lean is None:
+        pytest.skip("Lean is not installed")
+    probe = subprocess.run(
+        [lean, "--version"], capture_output=True, text=True, check=False, timeout=10
+    )
+    if not configured and probe.returncode != 0:
+        pytest.skip("Lean toolchain is not available")
+    assert probe.returncode == 0, probe.stderr
+    source = tmp_path_factory.mktemp("proof-vocabulary") / "Vocabulary.lean"
+    source.write_text(_SOURCE, encoding="utf-8")
+    return source, lean
+
+
+def _trace(vocabulary_source: tuple[Path, str], theorem: str) -> dict[str, Any]:
+    source, lean = vocabulary_source
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pals_agent.nested_proof_explanation",
+            str(source),
+            theorem,
+            "--lean",
+            lean,
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    result: dict[str, Any] = json.loads(completed.stdout)
+    return result
+
+
+def test_real_lean_expands_function_vocabulary(vocabulary_source: tuple[Path, str]) -> None:
+    trace = _trace(vocabulary_source, "composition_factor_properties")
+    preamble = " ".join(trace["preamble"])
+    assert "g ∘ f is injective" in preamble
+    assert "g ∘ f is surjective" in preamble
+    meanings = {binder["name"]: binder.get("concept") for binder in trace["statementBinders"]}
+    assert meanings["hi"]["id"] == "Function.Injective"
+    assert meanings["hs"]["id"] == "Function.Surjective"
+    assert meanings["hi"]["args"] == ["g ∘ f"]
+    assert meanings["hs"]["module"].split(".")[0] == "Init"
+
+
+def test_real_lean_names_an_imported_equality_rule(vocabulary_source: tuple[Path, str]) -> None:
+    trace = _trace(vocabulary_source, "transitive_equality")
+    step = trace["root"]["children"][0]
+    inference = step["inference"]
+    assert inference["rule"] == "Eq.trans"
+    assert inference["ruleModule"].split(".")[0] == "Init"
+    assert inference["ruleOrigin"] == "imported"
+    summary = trace["explanations"][step["id"]]
+    assert "transitivity of equality" in summary
+    assert "Eq.trans" not in summary
+
+
+def test_real_lean_keeps_a_source_local_definition_symbolic(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "source_definition_keeps_its_name")
+    preamble = " ".join(trace["preamble"])
+    assumption = next(binder for binder in trace["statementBinders"] if binder["name"] == "h")
+    assert not assumption.get("concept")
+    assert "Continuous f" in preamble
+    assert "f is continuous" not in preamble
+
+
+def test_real_lean_keeps_disjunction_assumptions_in_their_own_branches(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "swap_cases")
+    split = trace["root"]["children"][0]
+    assert split["detailStatus"] == "opaque"
+    assert [
+        [binder["name"] for binder in branch["introducedBinders"]]
+        for branch in split["goalTransitions"]
+    ] == [["hp"], ["hq"]]
+    assert trace["explanations"][split["id"]] == (
+        "Case 1. Assume P. It remains to show that Q ∨ P. "
+        "Case 2. Assume Q. It remains to show that Q ∨ P."
+    )

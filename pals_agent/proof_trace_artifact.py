@@ -64,7 +64,7 @@ def build_proof_trace_artifact(
             "goalsBefore": node["goalsBefore"],
             "goalsAfter": node["goalsAfter"],
         }
-        for key in ("inference", "introducedBinders"):
+        for key in ("inference", "introducedBinders", "goalTransitions"):
             if key in node:
                 result[key] = node[key]
         completed.add(node_id)
@@ -78,6 +78,9 @@ def build_proof_trace_artifact(
         "language": trace["language"],
         "theorem": theorem,
         "statement": trace["statement"],
+        "statementBinders": trace.get("statementBinders", []),
+        "statementConclusion": trace.get("statementConclusion", ""),
+        "statementConclusionConcept": trace.get("statementConclusionConcept"),
         "preamble": trace["preamble"],
         "expositionStatus": trace["expositionStatus"],
         "source": {"encoding": "utf-8", "sha256": digest, "text": source_text},
