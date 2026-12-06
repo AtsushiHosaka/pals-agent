@@ -77,6 +77,7 @@ def build_proof_trace_artifact(
             "witnessGoals",
             "witnessInferences",
             "positivityProof",
+            "linarithCertificate",
             "simpRewriteTrace",
             "certifiedRingNormalization",
         ):

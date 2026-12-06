@@ -699,6 +699,159 @@ private def certifiedSimpaEvidence (source : String) (ctx : ContextInfo)
       catch _ =>
         return none
 
+private def linarithNatural? (term : Expr) : Option Nat := do
+  let term := term.consumeMData
+  if let .lit (.natVal value) := term then return value
+  guard (term.isAppOfArity ``OfNat.ofNat 3)
+  let .lit (.natVal value) := term.getAppArgs[1]!.consumeMData | none
+  return value
+
+/-- Read the rules from the linarith verifier, not from the tactic's oracle search. -/
+private def linarithRule (rule : Name) : MetaM Bool := do
+  let env ← getEnv
+  return (env.getModuleIdxFor? rule >>= (env.header.moduleNames[·.toNat]?)) ==
+    some `Mathlib.Tactic.Linarith.Lemmas
+
+private def linarithScaleRules : List Name := [
+  `Mathlib.Tactic.Linarith.mul_eq, `Mathlib.Tactic.Linarith.mul_nonpos,
+  `Mathlib.Tactic.Linarith.mul_neg
+]
+
+private def linarithSumRules : List Name := [
+  `Mathlib.Tactic.Linarith.eq_of_eq_of_eq, `Mathlib.Tactic.Linarith.le_of_eq_of_le,
+  `Mathlib.Tactic.Linarith.lt_of_eq_of_lt, `Mathlib.Tactic.Linarith.le_of_le_of_eq,
+  `Mathlib.Tactic.Linarith.add_nonpos, `Mathlib.Tactic.Linarith.add_lt_of_le_of_neg,
+  `Mathlib.Tactic.Linarith.lt_of_lt_of_eq, `Mathlib.Tactic.Linarith.add_lt_of_neg_of_le,
+  `Mathlib.Tactic.Linarith.add_neg
+]
+
+private def linarithComparison (proof : Expr) (assumed : Option FVarId) : MetaM (Option Json) := do
+  let proof := proof.consumeMData
+  let args := proof.getAppArgs
+  let parts ← match proof.getAppFn.constName? with
+    | some rule =>
+      if linarithScaleRules.contains rule && (← linarithRule rule) then do
+        let some sign := args.back? | pure none
+        let some comparison := args[args.size - 2]? | pure none
+        let signType ← inferType sign
+        let_expr LT.lt _ _ zero coefficient := signType | pure none
+        let some weight := linarithNatural? coefficient | pure none
+        if linarithNatural? zero != some 0 || weight == 0 then pure none
+        else pure (some (comparison, weight))
+      else pure (some (proof, 1))
+    | none => pure (some (proof, 1))
+  let some (comparison, coefficient) := parts | return none
+  let claim ← inferType comparison
+  let rhs ←
+    if claim.isAppOfArity ``Eq 3 || claim.isAppOfArity ``LE.le 4 ||
+        claim.isAppOfArity ``LT.lt 4 then pure claim.getAppArgs.back?
+    else pure none
+  let some rhs := rhs | return none
+  unless linarithNatural? rhs == some 0 do return none
+  let referenced := (collectFVars {} comparison).fvarSet
+  let mut hypotheses := #[]
+  let lctx ← getLCtx
+  for id in lctx.getFVarIds do
+    if referenced.contains id && assumed != some id then
+      if let some decl := lctx.find? id then
+        if !decl.isImplementationDetail && (← isProp decl.type) then
+          hypotheses := hypotheses.push <| Json.mkObj [
+            ("name", toJson decl.userName.toString), ("type", toJson (← ppExpr decl.type).pretty)
+          ]
+  return some <| Json.mkObj [
+    ("coefficient", toJson coefficient), ("comparison", toJson (← ppExpr claim).pretty),
+    ("hypotheses", toJson hypotheses),
+    ("fromAssumption", toJson (assumed.any referenced.contains))
+  ]
+
+private def linarithTerms (assumed : Option FVarId) : Nat → Expr → MetaM (Option (Array Json))
+  | 0, _ => pure none
+  | fuel + 1, proof => do
+    let proof := proof.consumeMData
+    if let some rule := proof.getAppFn.constName? then
+      if linarithSumRules.contains rule && (← linarithRule rule) then
+        let args := proof.getAppArgs
+        let some left := args[args.size - 2]? | return none
+        let some right := args.back? | return none
+        let some left ← linarithTerms assumed fuel left | return none
+        let some right ← linarithTerms assumed fuel right | return none
+        unless left.size + right.size ≤ 32 do return none
+        return some (left ++ right)
+    return (← linarithComparison proof assumed).map fun term => #[term]
+
+private def linarithContradiction (proof : Expr) (assumed : Option FVarId)
+    (assumption : Option String) : MetaM (Option Json) := do
+  let rule := `Mathlib.Tactic.Linarith.lt_irrefl
+  unless proof.isAppOfArity rule 4 && (← linarithRule rule) do return none
+  let some transported := proof.getAppArgs.back? | return none
+  unless transported.isAppOfArity ``Eq.mp 4 do return none
+  let #[_, _, transport, weightedProof] := transported.getAppArgs | return none
+  unless transport.isAppOfArity ``congrArg 6 do return none
+  let some normalization := transport.getAppArgs.back? | return none
+  let equation ← inferType normalization
+  let combination ← inferType weightedProof
+  let contradiction ← inferType transported
+  let_expr Eq _ normalizedSum zero := equation | return none
+  let_expr LT.lt _ _ sum rhs := combination | return none
+  let_expr LT.lt _ _ zeroLeft zeroRight := contradiction | return none
+  unless linarithNatural? zero == some 0 && linarithNatural? rhs == some 0 &&
+      linarithNatural? zeroLeft == some 0 && linarithNatural? zeroRight == some 0 &&
+      (← isDefEq normalizedSum sum) do return none
+  let some terms ← linarithTerms assumed 32 weightedProof | return none
+  return some <| Json.mkObj ([
+    ("terms", toJson terms), ("combination", toJson (← ppExpr combination).pretty),
+    ("equation", toJson (← ppExpr equation).pretty),
+    ("contradiction", toJson (← ppExpr contradiction).pretty)
+  ] ++ (assumption.map fun value => [("assumption", toJson value)]).getD [])
+
+private def linarithBranches : Nat → Expr → Option FVarId → Option String →
+    MetaM (Option (Array Json))
+  | 0, _, _, _ => pure none
+  | fuel + 1, prf, assumed, assumption => do
+    let proof := prf.consumeMData
+    if let .lam name type body info := proof then
+      if assumed.isSome || !(← isProp type) then return none
+      let name := (← getLCtx).getUnusedName (if name.isAnonymous then `h else name)
+      withLocalDecl name info type fun localVar => do
+        let label := (← ppExpr type).pretty
+        linarithBranches fuel (body.instantiate1 localVar) (some localVar.fvarId!) (some label)
+    else
+      let some rule := proof.getAppFn.constName? | return none
+      let args := proof.getAppArgs
+      if rule == `Mathlib.Tactic.Linarith.eq_of_not_lt_of_not_gt then
+        unless assumed.isNone && (← linarithRule rule) do return none
+        let some left := args[args.size - 2]? | return none
+        let some right := args.back? | return none
+        let some lhs ← linarithBranches fuel left none none | return none
+        let some rhs ← linarithBranches fuel right none none | return none
+        unless lhs.size == 1 && rhs.size == 1 do return none
+        return some (lhs ++ rhs)
+      else if [``False.elim, ``Not.intro, `lt_of_not_ge, `le_of_not_gt].contains rule then
+        let some subproof := args.back? | return none
+        linarithBranches fuel subproof assumed assumption
+      else
+        return (← linarithContradiction proof assumed assumption).map fun branch => #[branch]
+
+private def linarithEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Option Json) := do
+  unless tactic.stx.getKind == `Mathlib.Tactic.linarith do return none
+  let some before := tactic.goalsBefore.head? | return none
+  if (tactic.mctxBefore.getExprAssignmentCore? before).isSome then return none
+  let some target := tactic.mctxBefore.findDecl? before | return none
+  let some assignment := tactic.mctxAfter.getExprAssignmentCore? before | return none
+  { ctx with mctx := tactic.mctxAfter }.runMetaM target.lctx <|
+    withLCtx target.lctx target.localInstances do
+      try
+        let proof ← instantiateMVars assignment
+        let goal ← instantiateMVars target.type
+        unless !proof.hasMVar && !goal.hasMVar && (← isDefEq (← inferType proof) goal) do return none
+        let some branches ← linarithBranches 8 proof none none | return none
+        return some <| Json.mkObj [
+          ("goal", toJson (← ppExpr goal).pretty),
+          ("branches", toJson branches), ("complete", toJson true)
+        ]
+      catch _ =>
+        return none
+
 /-- Recognize the paired equality witnesses produced by Mathlib's direct ring normalizer. -/
 private def certifiedRingEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Option Json) := do
   unless tactic.stx.getKind == `Mathlib.Tactic.RingNF.ring do
@@ -1108,6 +1261,7 @@ private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
     let simpTrace ← if stableSimp then observedSimpRewrites source traceMessages tactic tree span
       else pure none
     let positivity ← positivityEvidence ctx tactic
+    let arithmetic ← linarithEvidence ctx tactic
     let ringCertificate ← certifiedRingEvidence ctx tactic
     let (rewrites, rewriteClosed) ← rewriteEvidence source ctx tactic
     let links? ← calcLinkNodes source ctx tactic tree children
@@ -1122,6 +1276,7 @@ private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
       (simpTrace.map fun evidence => [("simpRewriteTrace", evidence)]).getD [] ++
       (ringCertificate.map fun evidence => [("certifiedRingNormalization", evidence)]).getD [] ++
       (positivity.map fun evidence => [("positivityProof", evidence)]).getD [] ++
+      (arithmetic.map fun evidence => [("linarithCertificate", evidence)]).getD [] ++
       (if rewrites.isEmpty then [] else [("rewriteSteps", toJson rewrites),
         ("rewriteClosesByReflexivity", toJson rewriteClosed)]) ++
       (if links?.isSome then [("calcLinksKnown", toJson true)] else [])

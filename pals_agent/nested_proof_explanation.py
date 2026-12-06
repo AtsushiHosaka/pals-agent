@@ -339,6 +339,29 @@ def _positivity_explanation(evidence: dict[str, Any]) -> str:
     return " ".join(dict.fromkeys(explain(evidence)))
 
 
+def _linarith_branch_lines(branch: dict[str, Any]) -> list[str]:
+    lines = []
+    for term in branch["terms"]:
+        comparison = term["comparison"]
+        sources = [fact["name"] for fact in term["hypotheses"]]
+        if term.get("fromAssumption"):
+            sources.append("the case assumption")
+        origin = f" from {_english_list(sources)}" if sources else ""
+        coefficient = term["coefficient"]
+        if coefficient == 1:
+            lines.append(f"Use {comparison}{origin}.")
+        else:
+            lines.append(f"Use {comparison}{origin} with coefficient {coefficient}.")
+    if len(branch["terms"]) > 1:
+        lines.append(f"Adding the weighted comparisons gives {branch['combination']}.")
+    else:
+        lines.append(f"The weighted comparison is {branch['combination']}.")
+    lines.append(
+        f"The same expression satisfies {branch['equation']}, yielding {branch['contradiction']}."
+    )
+    return lines
+
+
 def _step_explanation(
     kind: str, node: dict[str, Any], inference: dict[str, Any] | None
 ) -> tuple[str, str]:
@@ -346,6 +369,12 @@ def _step_explanation(
     claims = node.get("introducedClaims", ())
     before = _goal_target(node["goalsBefore"])
     after = _goal_target(node["goalsAfter"])
+    if certificate := node.get("linarithCertificate"):
+        status = "described" if certificate["complete"] else "opaque"
+        goal = certificate["goal"]
+        if goal == "False":
+            return "Derive a contradiction from the recorded comparisons.", status
+        return f"Prove {goal} by contradiction.", status
     if simpa := node.get("certifiedSimpa"):
         return _simpa_explanation(simpa), "opaque"
     if positivity := node.get("positivityProof"):
@@ -509,6 +538,14 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
         ):
             if key in node:
                 step[key] = node[key]
+        if certificate := node.get("linarithCertificate"):
+            step["linarithCertificate"] = {
+                **certificate,
+                "branches": [
+                    {**branch, "explanation": _linarith_branch_lines(branch)}
+                    for branch in certificate["branches"]
+                ],
+            }
         if simp_trace := node.get("simpRewriteTrace"):
             step["simpRewriteTrace"] = {
                 **simp_trace,
@@ -582,9 +619,20 @@ def _render_node(node: dict[str, Any], explanations: dict[str, str]) -> str:
         simplification = (
             f"<details><summary>Simplifier rewrites</summary><ol>{items}</ol></details>"
         )
+    arithmetic = ""
+    if certificate := node.get("linarithCertificate"):
+        for branch in certificate["branches"]:
+            title = (
+                f"Assume {branch['assumption']}" if branch.get("assumption") else "Contradiction"
+            )
+            items = "".join(f"<li>{html.escape(line)}</li>" for line in branch["explanation"])
+            arithmetic += (
+                f"<details><summary>{html.escape(title)}</summary><ol>{items}</ol></details>"
+            )
     return (
         f'<details id="{node_id}"><summary>{wording}</summary>'
-        f"{simplification}{children}{dependencies}<details><summary>Lean evidence</summary>"
+        f"{simplification}{arithmetic}{children}{dependencies}"
+        "<details><summary>Lean evidence</summary>"
         f"<pre><code>{source}</code></pre>{declaration}{states}</details></details>"
     )
 
@@ -622,6 +670,10 @@ def render_text(trace: dict[str, Any]) -> str:
             lines.append("  " * depth + trace["explanations"][node["id"]])
             for event in node.get("simpRewriteTrace", {}).get("events", ()):
                 lines.append("  " * (depth + 1) + event["text"])
+            for branch in node.get("linarithCertificate", {}).get("branches", ()):
+                if assumption := branch.get("assumption"):
+                    lines.append("  " * (depth + 1) + f"Assume {assumption}.")
+                lines.extend("  " * (depth + 1) + line for line in branch["explanation"])
             add_steps(node["children"], depth + 1)
 
     add_steps(trace["root"]["children"], 0)

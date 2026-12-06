@@ -5,13 +5,13 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from pals_agent.nested_proof_explanation import render_html, render_text
+from pals_agent.nested_proof_explanation import _extract_trace, render_html, render_text
 from pals_agent.proof_vocabulary import concept_phrase, declaration_term
 
 _SOURCE = """import Lean
@@ -493,3 +493,85 @@ def test_real_lean_does_not_claim_to_use_a_term_ignored_by_simpa(
     step = trace["root"]["children"][0]
     assert "certifiedSimpa" not in step
     assert "0 = 1" not in trace["explanations"][step["id"]]
+
+
+_LINARITH_SOURCE = """import Mathlib.Data.Real.Basic
+import Mathlib.Tactic.Linarith
+
+theorem inconsistent_linear_system (x y : ℝ) (h₁ : x + y = 1) (h₂ : 2 * x + 2 * y = 3)
+    (irrelevant : x = x) : False := by
+  linarith only [h₁, h₂]
+
+theorem recover_linear_system (x y : ℝ) (h₁ : 3 * x + 2 * y = 7) (h₂ : x - y = -1) :
+    x = 1 ∧ y = 2 := by
+  constructor <;> linarith
+
+theorem nonlinear_square_nonnegative (x : ℝ) : 0 ≤ x ^ 2 := by
+  nlinarith [sq_nonneg x]
+"""
+
+
+@pytest.fixture
+def linarith_trace(
+    tmp_path: Path, vocabulary_source: tuple[Path, str]
+) -> Callable[[str], dict[str, Any]]:
+    workspace = os.environ.get("PALS_NESTED_PROOF_TEST_MATHLIB_WORKSPACE")
+    if not workspace:
+        pytest.skip("A pinned Mathlib workspace is needed for native linarith certificates")
+    _, lean = vocabulary_source
+    source = tmp_path / "LinarithCertificate.lean"
+    source.write_text(_LINARITH_SOURCE, encoding="utf-8")
+
+    def extract(theorem: str) -> dict[str, Any]:
+        return _extract_trace(
+            lean, source, theorem, lake=str(Path(lean).with_name("lake")), cwd=Path(workspace)
+        )
+
+    return extract
+
+
+def test_real_linarith_uses_only_the_certificate_premises(
+    linarith_trace: Callable[[str], dict[str, Any]],
+) -> None:
+    trace = linarith_trace("inconsistent_linear_system")
+    step = trace["root"]["children"][0]
+    certificate = step["linarithCertificate"]
+    branch = certificate["branches"][0]
+    assert certificate["complete"]
+    assert "assumption" not in branch
+    coefficients = {term["coefficient"] for term in branch["terms"]}
+    assert coefficients == {1, 2}
+    assert {h["name"] for term in branch["terms"] for h in term["hypotheses"]} == {"h₁", "h₂"}
+    assert "0 < 0" in render_text(trace)
+    assert "0 &lt; 0" in render_html(trace)
+
+
+def test_real_linarith_keeps_equalities_and_contradiction_branches_distinct(
+    linarith_trace: Callable[[str], dict[str, Any]],
+) -> None:
+    trace = linarith_trace("recover_linear_system")
+    certificates = [
+        node["linarithCertificate"]
+        for node in _proof_steps(trace["root"]["children"])
+        if "linarithCertificate" in node
+    ]
+    assert [value["goal"] for value in certificates] == ["x = 1", "y = 2"]
+    assert [{branch["assumption"] for branch in value["branches"]} for value in certificates] == [
+        {"x < 1", "1 < x"},
+        {"y < 2", "2 < y"},
+    ]
+
+    for value in certificates:
+        for branch in value["branches"]:
+            assert [term["coefficient"] for term in branch["terms"] if term["fromAssumption"]] == [
+                5
+            ]
+
+
+def test_real_nlinarith_does_not_get_a_linear_only_explanation(
+    linarith_trace: Callable[[str], dict[str, Any]],
+) -> None:
+    trace = linarith_trace("nonlinear_square_nonnegative")
+    assert all(
+        "linarithCertificate" not in node for node in _proof_steps(trace["root"]["children"])
+    )
