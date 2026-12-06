@@ -72,6 +72,11 @@ def build_proof_trace_artifact(
             "calcLinksKnown",
             "claim",
             "certifiedSimplification",
+            "certifiedSimpa",
+            "existentialWitnesses",
+            "witnessGoals",
+            "witnessInferences",
+            "positivityProof",
             "simpRewriteTrace",
             "certifiedRingNormalization",
         ):

@@ -712,6 +712,30 @@
       "ja": "全単射の合成は全単射",
       "kind": "description",
       "moduleRoot": "Mathlib"
+    },
+    "div_pos": {
+      "en": "the quotient of two positive numbers is positive",
+      "ja": "正の数同士の商は正",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "Right.add_pos_of_nonneg_of_pos": {
+      "en": "the sum of a nonnegative number and a positive number is positive",
+      "ja": "非負の数と正の数の和は正",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "Nat.cast_nonneg'": {
+      "en": "nonnegativity of natural-number casts",
+      "ja": "自然数を埋め込んでも非負",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "abs_nonneg": {
+      "en": "nonnegativity of absolute values",
+      "ja": "絶対値は非負",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
     }
   }
 }

@@ -107,6 +107,21 @@ theorem simplify_shadowed_rule (x y : Nat) (h : x = y) : x + 1 = y + 1 := by
 theorem simplify_reverse_rule (x : Nat) : x + 1 = Nat.succ x := by
   simp only [← Nat.succ_eq_add_one]
 
+theorem choose_successor (n : Nat) : ∃ d : Nat, d = n + 1 ∧ n < d := by
+  refine ⟨n + 1, rfl, ?_⟩
+  exact Nat.lt_succ_self n
+
+theorem postpone_witness (n : Nat) : ∃ d : Nat, d = n := by
+  refine ⟨?_, ?_⟩
+  · exact n
+  · rfl
+
+theorem simplify_using_hypothesis (x y : Nat) (h : 0 + x = y) : x = y := by
+  simpa only [Nat.zero_add] using h
+
+theorem simplify_before_using (n : Nat) : n = n := by
+  simpa using (0 = 1)
+
 theorem transitive_equality {α : Type} (a b c : α) (hab : a = b) (hbc : b = c) : a = c := by
   exact Eq.trans hab hbc
 
@@ -437,3 +452,44 @@ def test_real_lean_records_a_reversed_simp_rule(vocabulary_source: tuple[Path, s
     trace = _trace(vocabulary_source, "simplify_reverse_rule")
     event = trace["root"]["children"][0]["simpRewriteTrace"]["events"][0]
     assert (event["rule"], event["direction"]) == ("Nat.succ_eq_add_one", "backward")
+
+
+def test_real_lean_names_a_witness_with_its_remaining_goal(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "choose_successor")
+    step = trace["root"]["children"][0]
+    assert step["existentialWitnesses"] == [{"name": "d", "type": "Nat", "value": "n + 1"}]
+    assert "Choose d = n + 1." in trace["explanations"][step["id"]]
+    assert any(goal["conclusion"] == "n < n + 1" for goal in step["witnessGoals"])
+
+
+def test_real_lean_does_not_name_witnesses_assigned_by_a_later_step(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "postpone_witness")
+    assert "existentialWitnesses" not in trace["root"]["children"][0]
+
+
+def test_real_lean_reports_the_source_of_simpa(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_using_hypothesis")
+    step = trace["root"]["children"][0]
+    evidence = step["certifiedSimpa"]
+    assert (evidence["source"], evidence["goal"], evidence["commonForm"]) == (
+        "0 + x = y",
+        "x = y",
+        "x = y",
+    )
+    text = trace["explanations"][step["id"]]
+    assert "0 + x = y" in text and "x = y" in text
+
+
+def test_real_lean_does_not_claim_to_use_a_term_ignored_by_simpa(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_before_using")
+    step = trace["root"]["children"][0]
+    assert "certifiedSimpa" not in step
+    assert "0 = 1" not in trace["explanations"][step["id"]]

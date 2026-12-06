@@ -270,6 +270,75 @@ def _simp_rewrite_text(event: dict[str, Any]) -> str:
     return f"Using {reference}{direction}, rewrite {event['before']} as {event['after']}."
 
 
+def _witness_explanation(node: dict[str, Any]) -> str:
+    sentences = [
+        (
+            f"Choose {witness['name']} = {witness['value']}."
+            if witness["name"]
+            else f"Choose {witness['value']} as a witness."
+        )
+        for witness in node["existentialWitnesses"]
+    ]
+    for inference in node.get("witnessInferences", ()):
+        if explanation := _inference_explanation("exact", inference):
+            sentences.append(explanation)
+    for obligation in node.get("witnessGoals", ()):
+        goal = concept_phrase(obligation.get("concept"), obligation["conclusion"])
+        sentences.append(f"It remains to show that {goal}.")
+    return " ".join(sentences)
+
+
+def _simpa_explanation(evidence: dict[str, Any]) -> str:
+    source = concept_phrase(evidence.get("sourceConcept"), evidence["source"])
+    goal = concept_phrase(evidence.get("goalConcept"), evidence["goal"])
+    common = concept_phrase(evidence.get("commonFormConcept"), evidence["commonForm"])
+    hypothesis = evidence.get("sourceHypothesis")
+    reason = (
+        f"Use hypothesis {hypothesis}, which states {source}."
+        if hypothesis
+        else f"Use the proof of {source}."
+    )
+    sentences = [reason]
+    if (source_inference := evidence.get("sourceInference")) and (
+        explanation := _inference_explanation("exact", source_inference)
+    ):
+        sentences = [explanation]
+    if source == common and goal != common:
+        sentences.append(f"The goal {goal} simplifies to {common}.")
+    elif goal == common and source != common:
+        sentences.append(f"Simplifying that statement gives the goal {goal}.")
+    elif source != goal or source != common:
+        sentences.append(f"Its conclusion and the goal {goal} both simplify to {common}.")
+    references = _english_list(
+        [*evidence.get("certificateHypotheses", ()), *evidence.get("certificateLemmas", ())]
+    )
+    if references:
+        sentences.append(f"The simplification proof uses {references}.")
+    return " ".join(sentences)
+
+
+def _positivity_explanation(evidence: dict[str, Any]) -> str:
+    def explain(node: dict[str, Any]) -> list[str]:
+        rule = node["rule"]
+        conclusion = node["conclusion"]
+        if node["ruleKind"] == "local":
+            return [f"By hypothesis {rule}, {conclusion}."]
+        if node.get("numeral"):
+            return [f"Numerical normalization shows that {conclusion}."]
+        term = declaration_term(rule, node.get("ruleModule", ""))
+        reason = term["en"] if term else rule
+        premises = node["premises"]
+        sentences = [sentence for premise in premises for sentence in explain(premise)]
+        if premises:
+            facts = _english_list([premise["conclusion"] for premise in premises])
+            sentences.append(f"From {facts}, we obtain {conclusion} ({reason}).")
+        else:
+            sentences.append(f"By {reason}, {conclusion}.")
+        return sentences
+
+    return " ".join(dict.fromkeys(explain(evidence)))
+
+
 def _step_explanation(
     kind: str, node: dict[str, Any], inference: dict[str, Any] | None
 ) -> tuple[str, str]:
@@ -277,6 +346,16 @@ def _step_explanation(
     claims = node.get("introducedClaims", ())
     before = _goal_target(node["goalsBefore"])
     after = _goal_target(node["goalsAfter"])
+    if simpa := node.get("certifiedSimpa"):
+        return _simpa_explanation(simpa), "opaque"
+    if positivity := node.get("positivityProof"):
+        status = "described" if positivity.get("complete") else "opaque"
+        return _positivity_explanation(positivity), status
+    if node.get("existentialWitnesses"):
+        text = _witness_explanation(node)
+        if inference and (reason := _inference_explanation(kind, inference)):
+            return f"{text} {reason}", "described"
+        return text, "opaque"
     if kind in {"apply", "exact", "assumption", "have"} and inference:
         inference_text = _inference_explanation(kind, inference)
         if inference_text:
@@ -364,6 +443,26 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
             if "inference" in node
             else None
         )
+        if witness_inferences := node.get("witnessInferences"):
+            node = {
+                **node,
+                "witnessInferences": [
+                    _display_inference(item, imported_names_only=imported_names_only)
+                    for item in witness_inferences
+                ],
+            }
+        if (simpa := node.get("certifiedSimpa")) and (
+            source_inference := simpa.get("sourceInference")
+        ):
+            node = {
+                **node,
+                "certifiedSimpa": {
+                    **simpa,
+                    "sourceInference": _display_inference(
+                        source_inference, imported_names_only=imported_names_only
+                    ),
+                },
+            }
         wording, status = _step_explanation(kind, node, inference)
         has_gaps = has_gaps or status == "opaque"
         explanations[node_id] = wording
@@ -401,6 +500,11 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
             "calcLinksKnown",
             "claim",
             "certifiedSimplification",
+            "certifiedSimpa",
+            "existentialWitnesses",
+            "witnessGoals",
+            "witnessInferences",
+            "positivityProof",
             "certifiedRingNormalization",
         ):
             if key in node:
