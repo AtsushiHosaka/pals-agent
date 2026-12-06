@@ -64,9 +64,34 @@ def build_proof_trace_artifact(
             "goalsBefore": node["goalsBefore"],
             "goalsAfter": node["goalsAfter"],
         }
-        for key in ("inference", "introducedBinders", "goalTransitions"):
+        for key in (
+            "inference",
+            "introducedBinders",
+            "goalTransitions",
+            "rewriteClosesByReflexivity",
+            "calcLinksKnown",
+            "claim",
+            "certifiedSimplification",
+            "certifiedRingNormalization",
+        ):
             if key in node:
                 result[key] = node[key]
+        if rewrites := node.get("rewriteSteps"):
+            anchored_rewrites = []
+            for rewrite in rewrites:
+                item = dict(rewrite)
+                start_byte, end_byte = (item["span"][key] for key in ("start", "end"))
+                if (
+                    type(start_byte) is not int
+                    or type(end_byte) is not int
+                    or not left <= start_byte < end_byte <= right
+                ):
+                    raise ValueError(f"Rewrite has an invalid source span: {node_id}")
+                source[start_byte:end_byte].decode("utf-8")
+                del item["span"]
+                item["sourceSpan"] = {"startByte": start_byte, "endByte": end_byte}
+                anchored_rewrites.append(item)
+            result["rewriteSteps"] = anchored_rewrites
         completed.add(node_id)
         return result
 

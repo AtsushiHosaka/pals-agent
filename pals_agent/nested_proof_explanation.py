@@ -135,10 +135,19 @@ def _binder_sentences(binders: list[dict[str, Any]]) -> list[str]:
     sentences: list[str] = []
     for kind, group in groupby(binders, key=lambda binder: binder["kind"]):
         if kind == "assumption":
-            assumptions = _english_list(
-                [concept_phrase(binder.get("concept"), binder["type"]) for binder in group]
-            )
-            sentences.append(f"Assume {assumptions}.")
+            pending: list[str] = []
+            for binder in group:
+                concept = binder.get("concept")
+                phrase = concept_phrase(concept, binder["type"])
+                if isinstance(concept, dict) and "logic" in concept:
+                    if pending:
+                        sentences.append(f"Assume {_english_list(pending)}.")
+                        pending.clear()
+                    sentences.append(f"Assume that {phrase}.")
+                else:
+                    pending.append(phrase)
+            if pending:
+                sentences.append(f"Assume {_english_list(pending)}.")
         elif kind == "definition":
             for binder in group:
                 sentences.append(f"Set {binder['name']} = {binder['value']}.")
@@ -168,15 +177,19 @@ def _binder_sentences(binders: list[dict[str, Any]]) -> list[str]:
     return sentences
 
 
+def _premise_phrases(inference: dict[str, Any]) -> list[str]:
+    concepts = inference.get("premiseConcepts", [])
+    return [
+        concept_phrase(concepts[index] if index < len(concepts) else None, premise)
+        for index, premise in enumerate(inference.get("premises", ()))
+    ]
+
+
 def _inference_explanation(kind: str, inference: dict[str, Any]) -> str:
     raw_conclusion = inference["conclusion"]
     conclusion = concept_phrase(inference.get("conclusionConcept"), raw_conclusion)
-    concepts = inference.get("premiseConcepts", [])
     raw_premises = inference["premises"]
-    premises = [
-        concept_phrase(concepts[index] if index < len(concepts) else None, premise)
-        for index, premise in enumerate(raw_premises)
-    ]
+    premises = _premise_phrases(inference)
     function = inference.get("injectiveFunction")
     complete = inference.get("complete", False)
     sufficient = inference.get("premisesSuffice", False)
@@ -188,10 +201,15 @@ def _inference_explanation(kind: str, inference: dict[str, Any]) -> str:
     if complete and inference.get("assumption"):
         return f"By hypothesis, {conclusion}."
     uses_prose = conclusion != raw_conclusion or premises != raw_premises
+    rule_context = ""
     if raw_claim := inference.get("ruleClaim"):
-        rule_claim = concept_phrase(inference.get("ruleClaimConcept"), raw_claim)
-        premises = list(dict.fromkeys([rule_claim, *premises]))
-        uses_prose = uses_prose or rule_claim != raw_claim
+        rule_concept = inference.get("ruleClaimConcept")
+        rule_claim = concept_phrase(rule_concept, raw_claim)
+        if complete and isinstance(rule_concept, dict) and "logic" in rule_concept:
+            rule_context = f"We use the fact that {rule_claim}. "
+        else:
+            premises = list(dict.fromkeys([rule_claim, *premises]))
+            uses_prose = uses_prose or rule_claim != raw_claim
     if complete:
         if uses_prose and premises:
             statement = f"Since {_english_list(premises)}, we conclude that {conclusion}"
@@ -209,7 +227,34 @@ def _inference_explanation(kind: str, inference: dict[str, Any]) -> str:
     else:
         return ""
     name = inference.get("displayName")
-    return f"{statement} ({name})." if name else f"{statement}."
+    return f"{rule_context}{statement} ({name})." if name else f"{rule_context}{statement}."
+
+
+def _rewrite_explanation(node: dict[str, Any]) -> str:
+    sentences = []
+    for step in node["rewriteSteps"]:
+        rule = step["rule"]
+        evidence = step.get("inference", {})
+        term = declaration_term(rule, evidence.get("ruleModule", ""))
+        reason = term["en"] if term else rule
+        direction = " in reverse" if step.get("direction") == "backward" else ""
+        location = f" in hypothesis {step['location']}" if step.get("location") else ""
+        replacement = f"replace {step['before']} with {step['after']}{location}"
+        if premises := _premise_phrases(evidence):
+            sentences.append(
+                f"Given that {_english_list(premises)}, {replacement} using {reason}{direction}."
+            )
+        else:
+            sentences.append(f"Using {reason}{direction}, {replacement}.")
+        if location:
+            sentences.append(f"That hypothesis now states {step['goalAfter']}.")
+    if node.get("rewriteClosesByReflexivity"):
+        sentences.append("The resulting equality holds by reflexivity.")
+    elif (remaining := _goal_target(node["goalsAfter"])) == node["rewriteSteps"][-1].get(
+        "goalAfter"
+    ):
+        sentences.append(f"It remains to show {remaining}.")
+    return " ".join(sentences)
 
 
 def _step_explanation(
@@ -239,6 +284,35 @@ def _step_explanation(
             target = concept_phrase(transition.get("concept"), transition["conclusion"])
             cases.append(" ".join([*sentences, f"It remains to show that {target}."]))
         return " ".join(cases), status
+    if kind in {"rwSeq", "rewriteSeq"} and node.get("rewriteSteps"):
+        text = _rewrite_explanation(node)
+        last_rewrite = node["rewriteSteps"][-1]
+        complete = node.get("rewriteClosesByReflexivity") or last_rewrite.get("location")
+        complete = complete or bool(after and after == last_rewrite.get("goalAfter"))
+        return text, "described" if complete else "opaque"
+    if kind == "calcTactic" and node.get("calcLinksKnown"):
+        if before and not node["goalsAfter"]:
+            return f"Prove {before} by chaining the following relations.", "described"
+        return "Chain the following relations.", "described"
+    if kind == "calcLink" and (claim := node.get("claim")):
+        if inference and (text := _inference_explanation(kind, inference)):
+            return text, "described"
+        return f"Proof that {claim}", "described" if node["children"] else "opaque"
+    if certificate := node.get("certifiedSimplification"):
+        before = certificate["before"]
+        after = certificate["after"]
+        sentences = [f"Simplifying the goal {before} reduces it to {after}."]
+        if certificate.get("closesGoal"):
+            sentences.append("This closes the goal.")
+        if lemmas := certificate.get("certificateLemmas"):
+            sentences.append(f"The certificate uses {_english_list(lemmas)}.")
+        return " ".join(sentences), "opaque"
+    if ring := node.get("certifiedRingNormalization"):
+        return (
+            f"Both ({ring['left']}) and ({ring['right']}) normalize to the same expression, "
+            "so they are equal.",
+            "opaque",
+        )
     if kind in {"case", "case'", "cdot"} and before:
         return f"In this branch, prove {before}.", status
     if kind in {"rwSeq", "rewriteSeq"} and before and after and before != after:
@@ -302,7 +376,16 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
         }
         if inference is not None:
             step["inference"] = inference
-        for key in ("introducedBinders", "goalTransitions"):
+        for key in (
+            "introducedBinders",
+            "goalTransitions",
+            "rewriteSteps",
+            "rewriteClosesByReflexivity",
+            "calcLinksKnown",
+            "claim",
+            "certifiedSimplification",
+            "certifiedRingNormalization",
+        ):
             if key in node:
                 step[key] = node[key]
         return step

@@ -29,6 +29,36 @@ theorem swap_cases (P Q : Prop) (h : P ∨ Q) : Q ∨ P := by
   · exact Or.inr hp
   · exact Or.inl hq
 
+theorem inverse_conditions {α β : Type} (f : α → β) (g : β → α)
+    (hl : Function.LeftInverse g f) (hr : Function.RightInverse g f)
+    (hi : Function.Injective g) :
+    ∃ k : β → α, Function.Injective k ∧ Function.LeftInverse k f ∧ Function.RightInverse k f := by
+  exact ⟨g, hi, hl, hr⟩
+
+theorem rewrite_in_order (a b c : Nat) (hab : a = b) (hbc : b = c) :
+    a + b = c + c := by
+  rw [hab, hbc]
+
+theorem rewrite_hypothesis {α : Type} (a b c : α) (hab : a = b) (hac : a = c) :
+    b = c := by
+  rw [hab] at hac
+  exact hac
+
+theorem calculate_in_order {α : Type} (a b c d : α)
+    (hab : a = b) (hbc : b = c) (hcd : d = c) : a = d := by
+  calc
+    a = b := hab
+    _ = c := hbc
+    _ = d := by rw [hcd]
+
+theorem simplify_goal (x y : Nat) (h : x = y) : 0 + x = y := by
+  simp
+  exact h
+
+theorem simplify_only_hypothesis (x y : Nat) (h : 0 + x = y) : x = y := by
+  simp at h
+  exact h
+
 theorem transitive_equality {α : Type} (a b c : α) (hab : a = b) (hbc : b = c) : a = c := by
   exact Eq.trans hab hbc
 
@@ -175,6 +205,71 @@ def test_real_lean_keeps_disjunction_assumptions_in_their_own_branches(
         for branch in split["goalTransitions"]
     ] == [["hp"], ["hq"]]
     assert trace["explanations"][split["id"]] == (
-        "Case 1. Assume P. It remains to show that Q ∨ P. "
-        "Case 2. Assume Q. It remains to show that Q ∨ P."
+        "Case 1. Assume P. It remains to show that Q or P. "
+        "Case 2. Assume Q. It remains to show that Q or P."
     )
+
+
+def test_real_lean_reads_terms_beneath_exists_and_conjunction(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "inverse_conditions")
+    assert trace["preamble"][-1] == (
+        "We will show that there exists k of type β → α such that k is injective "
+        "and k is a left inverse of f and k is a right inverse of f."
+    )
+    assert trace["statementConclusion"].startswith("∃ k,")
+    assert "Function.LeftInverse" in trace["statementConclusion"]
+
+
+def test_real_lean_gets_ordered_rewrite_terms(vocabulary_source: tuple[Path, str]) -> None:
+    trace = _trace(vocabulary_source, "rewrite_in_order")
+    step = trace["root"]["children"][0]
+    assert [(item["before"], item["after"]) for item in step["rewriteSteps"]] == [
+        ("a", "b"),
+        ("b", "c"),
+    ]
+    assert "replace a with b" in trace["explanations"][step["id"]]
+    assert "replace b with c" in trace["explanations"][step["id"]]
+
+
+def test_real_lean_resolves_calc_placeholders(vocabulary_source: tuple[Path, str]) -> None:
+    trace = _trace(vocabulary_source, "calculate_in_order")
+    step = trace["root"]["children"][0]
+    assert [child["claim"] for child in step["children"] if child["kind"] == "calcLink"] == [
+        "a = b",
+        "b = c",
+        "c = d",
+    ]
+
+
+def test_real_lean_exposes_a_certified_goal_simplification(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_goal")
+    step = trace["root"]["children"][0]
+    certificate = step["certifiedSimplification"]
+    assert certificate["before"] == "0 + x = y"
+    assert certificate["after"] == "x = y"
+    assert not certificate["closesGoal"]
+    assert step["detailStatus"] == "opaque"
+    assert "reduces it to x = y" in trace["explanations"][step["id"]]
+
+
+def test_real_lean_does_not_attribute_hypothesis_simp_to_goal(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "simplify_only_hypothesis")
+    assert "certifiedSimplification" not in trace["root"]["children"][0]
+
+
+def test_real_lean_keeps_rewritten_hypothesis_separate_from_goal(
+    vocabulary_source: tuple[Path, str],
+) -> None:
+    trace = _trace(vocabulary_source, "rewrite_hypothesis")
+    step = trace["root"]["children"][0]
+    rewrite = step["rewriteSteps"][0]
+    assert rewrite["location"] == "hac"
+    assert rewrite["goalBefore"] == "a = c"
+    assert rewrite["goalAfter"] == "b = c"
+    assert "hypothesis hac" in trace["explanations"][step["id"]]

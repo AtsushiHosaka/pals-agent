@@ -51,32 +51,80 @@ private def canonicalSetRelation (name : Name) (args : Array Expr) : Bool :=
     true
 
 /-- Keep notation as data only where the head and its imported meaning were both observed. -/
+private def atomicConceptEvidence (expr : Expr) : MetaM (Option Json) := do
+  let head := expr.getAppFn.consumeMData
+  let some name := head.constName? | return none
+  unless knownConcept name && !expr.hasMVar do
+    return none
+  let env ← getEnv
+  let some index := env.getModuleIdxFor? name | return none
+  let some moduleName := env.header.moduleNames[index.toNat]? | return none
+  unless moduleName.getRoot == `Init || moduleName.getRoot == `Mathlib do
+    return none
+  let args := expr.getAppArgs
+  unless canonicalSetRelation name args do
+    return none
+  let params := (← getFunInfoNArgs head args.size).paramInfo
+  unless params.size == args.size do
+    return none
+  let mut explicitArgs := #[]
+  for (arg, param) in args.zip params do
+    if param.isExplicit then
+      explicitArgs := explicitArgs.push (← ppExpr arg).pretty
+  return some <| Json.mkObj [
+    ("id", toJson name.toString), ("module", toJson moduleName.toString),
+    ("args", toJson explicitArgs)
+  ]
+
+private def logicalEvidence (logic : String) (args : Array Json)
+    (binder : Option Json := none) : Json :=
+  Json.mkObj <| [("logic", toJson logic), ("args", toJson args)] ++
+    (binder.map fun data => [("binder", data)]).getD []
+
+private def quantifiedEvidence (render : Expr → MetaM Json) (logic : String)
+    (name : Name) (domain : Expr) (info : BinderInfo) (body : Expr → Expr) : MetaM Json := do
+  let name := (← getLCtx).getUnusedName (if name.isAnonymous then `x else name)
+  withLocalDecl name info domain fun localVar => do
+    let binder := Json.mkObj [
+      ("name", toJson (← ppExpr localVar).pretty), ("type", toJson (← ppExpr domain).pretty)
+    ]
+    return logicalEvidence logic #[← render (body localVar)] (some binder)
+
+private def conceptEvidenceAt : Nat → Expr → MetaM (Option Json)
+  | 0, expr => atomicConceptEvidence expr
+  | depth + 1, expr => do
+    if expr.hasMVar then
+      return none
+    let render := fun part => do
+      let part := (← instantiateMVars part).consumeMData
+      let evidence ← conceptEvidenceAt depth part
+      return Json.mkObj <| [("text", toJson (← ppExpr part).pretty)] ++
+        (evidence.map fun data => [("concept", data)]).getD []
+    if let .forallE name domain body info := expr then
+      unless ← isProp expr do
+        return none
+      if !body.hasLooseBVars && (← isProp domain) then
+        return some <| logicalEvidence "implies" #[← render domain, ← render body]
+      return some (← quantifiedEvidence render "forall" name domain info body.instantiate1)
+    match expr.getAppFn.constName?, expr.getAppArgs with
+    | some ``Exists, #[_, .lam name domain body info] =>
+      return some (← quantifiedEvidence render "exists" name domain info body.instantiate1)
+    | some ``Exists, #[domain, predicate] =>
+      return some (← quantifiedEvidence render "exists" `x domain .default (mkApp predicate))
+    | some ``And, #[lhs, rhs] =>
+      return some <| logicalEvidence "and" #[← render lhs, ← render rhs]
+    | some ``Or, #[lhs, rhs] =>
+      return some <| logicalEvidence "or" #[← render lhs, ← render rhs]
+    | some ``Iff, #[lhs, rhs] =>
+      return some <| logicalEvidence "iff" #[← render lhs, ← render rhs]
+    | some ``Not, #[claim] =>
+      return some <| logicalEvidence "not" #[← render claim]
+    | _, _ => atomicConceptEvidence expr
+
+/-- Read a bounded logical tree without unfolding definitions or guessing from pretty-printed text. -/
 private def conceptEvidence (expr : Expr) : MetaM (Option Json) := do
   try
-    let expr := (← instantiateMVars expr).consumeMData
-    let head := expr.getAppFn.consumeMData
-    let some name := head.constName? | return none
-    unless knownConcept name && !expr.hasMVar do
-      return none
-    let env ← getEnv
-    let some index := env.getModuleIdxFor? name | return none
-    let some moduleName := env.header.moduleNames[index.toNat]? | return none
-    unless moduleName.getRoot == `Init || moduleName.getRoot == `Mathlib do
-      return none
-    let args := expr.getAppArgs
-    unless canonicalSetRelation name args do
-      return none
-    let params := (← getFunInfoNArgs head args.size).paramInfo
-    unless params.size == args.size do
-      return none
-    let mut explicitArgs := #[]
-    for (arg, param) in args.zip params do
-      if param.isExplicit then
-        explicitArgs := explicitArgs.push (← ppExpr arg).pretty
-    return some <| Json.mkObj [
-      ("id", toJson name.toString), ("module", toJson moduleName.toString),
-      ("args", toJson explicitArgs)
-    ]
+    conceptEvidenceAt 7 (← instantiateMVars expr).consumeMData
   catch _ =>
     return none
 
@@ -268,6 +316,98 @@ private def proofInference (assignment conclusion : Expr)
     ("premisesSuffice", toJson premisesSuffice)
   ] ++ ruleFields ++ conclusionFields ++ premiseFields
 
+/-- A simp certificate can expose a goal equality without retaining the rewrite history. -/
+private def certifiedSimpEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Option Json) := do
+  unless tactic.stx.getKind == ``Parser.Tactic.simp do
+    return none
+  let some before := tactic.goalsBefore.head? | return none
+  let some target := tactic.mctxBefore.findDecl? before | return none
+  let some assignment := tactic.mctxAfter.getExprAssignmentCore? before | return none
+  { ctx with mctx := tactic.mctxAfter }.runMetaM target.lctx <|
+    withLCtx target.lctx target.localInstances do
+      try
+        let proof := (← instantiateMVars assignment).consumeMData
+        let original := (← instantiateMVars target.type).consumeMData
+        let selected : Option (Expr × Expr × Bool) ←
+          match proof.getAppFn.constName?, proof.getAppArgs with
+          | some ``of_eq_true, #[claim, equality] =>
+            if claim.consumeMData == original then
+              pure (some (equality, mkConst ``True, true))
+            else pure none
+          | some ``Eq.mpr, #[claim, remaining, equality, result] => do
+            if claim.consumeMData != original then
+              pure none
+            else
+              let .mvar next := result.consumeMData | pure none
+              let some nextDecl := tactic.mctxAfter.findDecl? next | pure none
+              if !tactic.goalsAfter.contains next || tactic.goalsBefore.contains next ||
+                  nextDecl.lctx.getFVarIds != target.lctx.getFVarIds then
+                pure none
+              else
+                pure (some (equality, remaining, false))
+          | _, _ => pure none
+        let some (certificate, remaining, closed) := selected | return none
+        let equality ← instantiateMVars (← inferType certificate)
+        unless equality.isAppOfArity ``Eq 3 && !equality.hasMVar && !certificate.hasMVar do
+          return none
+        let #[_, lhs, rhs] := equality.getAppArgs | return none
+        unless lhs.consumeMData == original && rhs.consumeMData == remaining.consumeMData &&
+            original != remaining.consumeMData do
+          return none
+        let env ← getEnv
+        let plumbing := [``Eq.trans, ``Eq.symm, ``congrArg, ``congrFun, ``congrFun',
+          ``congr, ``Eq.mpr, ``Eq.mp]
+        let names : Array Name := certificate.getUsedConstants.filter fun name =>
+          !plumbing.contains name && Lean.wasOriginallyTheorem env name
+        let references := (names.map Name.toString).qsort (fun lhs rhs => decide (lhs < rhs))
+        return some <| Json.mkObj <| [
+          ("before", toJson (← ppExpr original).pretty),
+          ("after", toJson (← ppExpr remaining).pretty),
+          ("closesGoal", toJson closed),
+          ("certificateLemmas", toJson (references.extract 0 8)),
+          ("certificateLemmasTruncated", toJson (decide (references.size > 8)))
+        ] ++ (← conceptField "beforeConcept" original) ++ (← conceptField "afterConcept" remaining)
+      catch _ =>
+        return none
+
+/-- Recognize the paired equality witnesses produced by Mathlib's direct ring normalizer. -/
+private def certifiedRingEvidence (ctx : ContextInfo) (tactic : TacticInfo) : IO (Option Json) := do
+  unless tactic.stx.getKind == `Mathlib.Tactic.RingNF.ring do
+    return none
+  let some before := tactic.goalsBefore.head? | return none
+  let some target := tactic.mctxBefore.findDecl? before | return none
+  let some assignment := tactic.mctxAfter.getExprAssignmentCore? before | return none
+  { ctx with mctx := tactic.mctxAfter }.runMetaM target.lctx <|
+    withLCtx target.lctx target.localInstances do
+      try
+        let proof := (← instantiateMVars assignment).consumeMData
+        let rule := `Mathlib.Tactic.Ring.of_eq
+        unless !proof.hasMVar && proof.getAppFn.constName? == some rule do
+          return none
+        let env ← getEnv
+        let some owner := env.getModuleIdxFor? rule | return none
+        unless env.header.moduleNames[owner.toNat]? == some `Mathlib.Tactic.Ring.Basic do
+          return none
+        let #[_, lhs, rhs, common, leftProof, rightProof] := proof.getAppArgs | return none
+        let original ← instantiateMVars target.type
+        unless !original.hasMVar && (← isDefEq (← inferType proof) original) do
+          return none
+        let some (leftType, leftStart, leftEnd) := (← inferType leftProof).eq? | return none
+        let some (rightType, rightStart, rightEnd) := (← inferType rightProof).eq? | return none
+        unless (← isDefEq leftType rightType) && (← isDefEq leftStart lhs) &&
+            (← isDefEq rightStart rhs) && (← isDefEq leftEnd common) &&
+            (← isDefEq rightEnd common) do
+          return none
+        return some <| Json.mkObj [
+          ("left", toJson (← ppExpr lhs).pretty),
+          ("right", toJson (← ppExpr rhs).pretty),
+          ("commonForm", toJson (← ppExpr common).pretty),
+          ("rule", toJson rule.toString),
+          ("ruleModule", toJson "Mathlib.Tactic.Ring.Basic")
+        ]
+      catch _ =>
+        return none
+
 private def inferenceEvidence (ctx : ContextInfo) (tactic : TacticInfo)
     (inlineFact : Option FVarId) : IO (Option Json) := do
   let kind := tactic.stx.getKind
@@ -313,11 +453,174 @@ private def nodeFields (source : String) (kind : Name) (span : Syntax.Range)
   ("children", toJson (children.map (·.json)))
 ]
 
+private def rewriteCongruence? (cast : Expr) : Option (Expr × Expr × Expr) := do
+  let cast := cast.consumeMData
+  let congr := (if cast.isAppOfArity ``id 2 then cast.appArg! else cast).consumeMData
+  guard (congr.isAppOfArity ``congrArg 6)
+  let congrArgs := congr.getAppArgs
+  return (congrArgs[2]!, congrArgs[3]!, congrArgs[5]!)
+
+/-- Follow the cast that Lean's rewrite tactic actually constructed. -/
+private def rewriteCast? (proof : Expr) (castKind : Name) :
+    Option (Expr × Expr × Expr × Expr × Expr × Expr) := do
+  let proof := proof.consumeMData
+  guard (proof.isAppOfArity castKind 4)
+  let args := proof.getAppArgs
+  let (oldTerm, newTerm, equality) ← rewriteCongruence? args[2]!
+  return (args[0]!, args[1]!, oldTerm, newTerm, equality, args[3]!)
+
+private def rewriteEvidence (source : String) (ctx : ContextInfo) (tactic : TacticInfo) :
+    IO (Array Json × Bool) := do
+  let kind := tactic.stx.getKind
+  unless kind == ``Parser.Tactic.rwSeq || kind == ``Parser.Tactic.rewriteSeq do
+    return (#[], false)
+  let rules := tactic.stx[2][1].getArgs.filter (·.isOfKind ``Parser.Tactic.rwRule)
+  if rules.isEmpty then
+    return (#[], false)
+  let some goal := tactic.goalsBefore.head? | return (#[], false)
+  let some decl := tactic.mctxBefore.findDecl? goal | return (#[], false)
+  let some assignment := tactic.mctxAfter.getExprAssignmentCore? goal | return (#[], false)
+  let .targets hypotheses target := Tactic.expandOptLocation tactic.stx[3]
+    | return (#[], false)
+  -- For local rewrites, require a single independently cast hypothesis. Dependent or
+  -- multiple local rewrites can alter more of the context than this cast reports.
+  let mut location : Option Name := none
+  let mut initialProof := assignment
+  if !(target && hypotheses.isEmpty) then
+    let #[hypothesis] := hypotheses | return (#[], false)
+    unless !target && hypothesis.isIdent && rules.size == 1 do return (#[], false)
+    let assigned := assignment.consumeMData
+    unless assigned.getAppFn.isMVar && assigned.getAppNumArgs == 1 do return (#[], false)
+    let cast := assigned.appArg!.consumeMData
+    unless cast.isAppOfArity ``Eq.mp 4 do return (#[], false)
+    let .fvar oldId := cast.appArg!.consumeMData | return (#[], false)
+    let some oldHyp := decl.lctx.find? oldId | return (#[], false)
+    unless oldHyp.userName == hypothesis.getId do return (#[], false)
+    location := some oldHyp.userName
+    initialProof := cast
+  let castKind := if target then ``Eq.mpr else ``Eq.mp
+  { ctx with mctx := tactic.mctxAfter }.runMetaM decl.lctx <|
+    withLCtx decl.lctx decl.localInstances do
+      try
+        let mut proof := initialProof
+        let mut steps := #[]
+        for syntaxRule in rules do
+          let some span := sourceSpan source syntaxRule | return (#[], false)
+          let some (oldGoal, newGoal, oldTerm, newTerm, equality, rest) :=
+            rewriteCast? (← instantiateMVars proof) castKind | return (#[], false)
+          let backwards := !syntaxRule[0].isNone
+          let oriented := equality.consumeMData
+          unless !backwards || oriented.isAppOfArity ``Eq.symm 4 do
+            return (#[], false)
+          let original := (if backwards then oriented.appArg! else oriented).consumeMData
+          let ruleProof := if original.isAppOfArity ``propext 3 then original.appArg! else original
+          let relation ← instantiateMVars (← inferType ruleProof)
+          unless !relation.hasMVar && !ruleProof.hasMVar &&
+              (relation.isAppOfArity ``Eq 3 || relation.isAppOfArity ``Iff 2) do
+            return (#[], false)
+          let some inference := ← proofInference ruleProof relation [] | return (#[], false)
+          let ruleName ← match ruleProof.getAppFn.consumeMData with
+            | .fvar id => pure (← id.getDecl).userName.toString
+            | .const name _ => pure name.toString
+            | _ => return (#[], false)
+          if let some name := location then
+            let some next := tactic.goalsAfter.head? | return (#[], false)
+            let some nextDecl := tactic.mctxAfter.findDecl? next | return (#[], false)
+            let some newHyp := nextDecl.lctx.findFromUserName? name | return (#[], false)
+            unless (← isDefEq decl.type nextDecl.type) && (← isDefEq newHyp.type newGoal) do
+              return (#[], false)
+          let fields := [
+            ("span", spanJson span),
+            ("before", toJson (← ppExpr oldTerm).pretty),
+            ("after", toJson (← ppExpr newTerm).pretty),
+            ("goalBefore", toJson (← ppExpr oldGoal).pretty),
+            ("goalAfter", toJson (← ppExpr newGoal).pretty),
+            ("relation", toJson (← ppExpr relation).pretty),
+            ("direction", toJson (if backwards then "backward" else "forward")),
+            ("rule", toJson ruleName),
+            ("inference", inference)
+          ] ++ (location.map fun name => [("location", toJson (Name.toString name))]).getD []
+          steps := steps.push (Json.mkObj fields)
+          proof := rest
+        let finalProof := (← instantiateMVars proof).consumeMData
+        let closed := target && tactic.goalsAfter.isEmpty && finalProof.isAppOfArity ``Eq.refl 2
+        return (steps, closed)
+      catch _ =>
+        return (#[], false)
+
+private def calcProofSpan (source : String) (step : Syntax) : Option Syntax.Range := do
+  if step.isOfKind ``calcFirstStep then
+    match (⟨step⟩ : TSyntax ``calcFirstStep) with
+    | `(calcFirstStep| $_ := $proof) => sourceSpan source proof
+    | _ => none
+  else
+    match (⟨step⟩ : TSyntax ``calcStep) with
+    | `(calcStep| $_ := $proof) => sourceSpan source proof
+    | _ => none
+
+private partial def calcProofInfo (source : String) (span : Syntax.Range) (tree : InfoTree)
+    (ctx? : Option ContextInfo) : Option (ContextInfo × LocalContext × Expr × Option Expr) :=
+  match tree with
+  | .hole _ => none
+  | .context partialCtx tree => calcProofInfo source span tree (partialCtx.mergeIntoOuter? ctx?)
+  | .node info children => Id.run do
+    if let some ctx := ctx? then
+      if sourceSpan source info.stx == some span then
+        match info with
+        | .ofTacticInfo tactic =>
+          if tactic.stx.isOfKind ``Parser.Term.byTactic then
+            if let some goal := tactic.goalsBefore.head? then
+              if let some decl := tactic.mctxBefore.findDecl? goal then
+                return some (ctx, decl.lctx, decl.type, none)
+        | .ofTermInfo term =>
+          if !term.isBinder then
+            if let some expected := term.expectedType? then
+              return some (ctx, term.lctx, expected, some term.expr)
+        | _ => pure ()
+    return children.findSome? (calcProofInfo source span · (info.updateContext? ctx?))
+
+/-- Split calc into the written links, using elaborated proof types to expand each underscore. -/
+private def calcLinkNodes (source : String) (ctx : ContextInfo) (tactic : TacticInfo)
+    (tree : InfoTree) (children : Array TacticNode) : IO (Option (Array TacticNode)) := do
+  unless tactic.stx.isOfKind ``calcTactic do
+    return none
+  let some steps := tactic.stx.find? (·.isOfKind ``calcSteps) | return none
+  let syntaxSteps := #[steps[0]] ++ steps[1].getArgs
+  let mut links := #[]
+  let mut remaining := children
+  for step in syntaxSteps do
+    let some span := sourceSpan source step | return none
+    let some proofSpan := calcProofSpan source step | return none
+    let some (termCtx, locals, type, proof) := calcProofInfo source proofSpan tree (some ctx)
+      | return none
+    let result ← { termCtx with mctx := tactic.mctxAfter }.runMetaM locals do
+      try
+        let claim ← instantiateMVars type
+        if claim.hasMVar || claim.hasLooseBVars || !(← isProp claim) then return none
+        let inference ← match proof with
+          | some expr =>
+            if (← instantiateMVars expr).hasMVar then pure none
+            else proofInference expr claim []
+          | none => pure none
+        return some ((← ppExpr claim).pretty, inference)
+      catch _ => return none
+    let some (claim, inference) := result | return none
+    let inLink (node : TacticNode) := span.start <= node.span.start && node.span.stop <= span.stop
+    let substeps := remaining.filter inLink
+    remaining := remaining.filter (!inLink ·)
+    let kind := `calcLink
+    let fields := nodeFields source kind span #[] #[] substeps ++ [
+      ("claim", toJson claim)
+    ] ++ (inference.map fun evidence => [("inference", evidence)]).getD []
+    links := links.push ⟨kind, span, Json.mkObj fields⟩
+  if links.isEmpty || !remaining.isEmpty then return none
+  return some links
+
 /-- Lean records sequencing and token scaffolding in addition to executable tactics. -/
 private def isScaffolding (stx : Syntax) : Bool :=
   let kind := stx.getKind
   stx.isAtom || stx.isIdent || kind.isAnonymous || kind == nullKind ||
-    kind == ``Parser.Term.byTactic || kind == `Lean.cdotTk ||
+    kind == ``Parser.Term.byTactic || kind == `Lean.cdotTk || kind == ``calcSteps ||
     kind.toString.startsWith "Lean.Parser.Tactic.tacticSeq"
 
 private def canIntroduceFact (kind : Name) : Bool :=
@@ -376,11 +679,21 @@ private partial def extractNodes (source : String) (proofSpan : Syntax.Range)
     let inference ← inferenceEvidence ctx tactic inlineFact
     let binders ← introEvidence ctx tactic
     let transitions ← goalTransitionEvidence ctx tactic
+    let simpCertificate ← certifiedSimpEvidence ctx tactic
+    let ringCertificate ← certifiedRingEvidence ctx tactic
+    let (rewrites, rewriteClosed) ← rewriteEvidence source ctx tactic
+    let links? ← calcLinkNodes source ctx tactic tree children
+    let renderedChildren := links?.getD children
     let factsJson (facts : Array FVarId) : Json := toJson (facts.map (·.name.toString))
-    let fields := nodeFields source kind span goalsBefore goalsAfter children ++
+    let fields := nodeFields source kind span goalsBefore goalsAfter renderedChildren ++
       (inference.map fun evidence => [("inference", evidence)]).getD [] ++
       (if binders.isEmpty then [] else [("introducedBinders", toJson binders)]) ++
-      (if transitions.isEmpty then [] else [("goalTransitions", toJson transitions)])
+      (if transitions.isEmpty then [] else [("goalTransitions", toJson transitions)]) ++
+      (simpCertificate.map fun evidence => [("certifiedSimplification", evidence)]).getD [] ++
+      (ringCertificate.map fun evidence => [("certifiedRingNormalization", evidence)]).getD [] ++
+      (if rewrites.isEmpty then [] else [("rewriteSteps", toJson rewrites),
+        ("rewriteClosesByReflexivity", toJson rewriteClosed)]) ++
+      (if links?.isSome then [("calcLinksKnown", toJson true)] else [])
     return #[⟨kind, span, Json.mkObj <| fields ++ [
       ("introducedFacts", factsJson introduced),
       ("introducedClaims", toJson claims),

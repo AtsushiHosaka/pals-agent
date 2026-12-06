@@ -32,10 +32,52 @@ def declaration_term(rule: str, module: str) -> dict[str, str] | None:
     return None
 
 
+_BINARY_LOGIC = {
+    "and": "{0} and {1}",
+    "or": "{0} or {1}",
+    "iff": "{0} if and only if {1}",
+    "implies": "if {0}, then {1}",
+}
+
+
+def _logic_phrase(concept: dict[str, Any], fallback: str) -> str:
+    operator = concept["logic"]
+    args = concept.get("args")
+    if not isinstance(operator, str) or not isinstance(args, list):
+        return fallback
+    parts: list[str] = []
+    for arg in args:
+        if not isinstance(arg, dict) or not isinstance(arg.get("text"), str):
+            return fallback
+        child = arg.get("concept")
+        phrase = concept_phrase(child, arg["text"])
+        child_operator = child.get("logic") if isinstance(child, dict) else None
+        associative_chain = operator in {"and", "or"} and child_operator == operator
+        if child_operator and not associative_chain and operator in {"and", "or", "iff"}:
+            phrase = f"({phrase})"
+        parts.append(phrase)
+
+    if operator in _BINARY_LOGIC and len(parts) == 2:
+        return _BINARY_LOGIC[operator].format(*parts)
+    if operator == "not" and len(parts) == 1:
+        return f"it is not the case that {parts[0]}"
+    if operator in {"exists", "forall"} and len(parts) == 1:
+        binder = concept.get("binder")
+        if isinstance(binder, dict) and all(
+            isinstance(binder.get(key), str) and binder[key] for key in ("name", "type")
+        ):
+            prefix = "there exists" if operator == "exists" else "for every"
+            connector = " such that " if operator == "exists" else ", "
+            return f"{prefix} {binder['name']} of type {binder['type']}{connector}{parts[0]}"
+    return fallback
+
+
 def concept_phrase(concept: object, fallback: str) -> str:
     """Read an elaborated proposition using the dictionary when the arguments match."""
     if not isinstance(concept, dict):
         return fallback
+    if "logic" in concept:
+        return _logic_phrase(concept, fallback)
     head, module, args = (concept.get(key) for key in ("id", "module", "args"))
     if not isinstance(head, str) or not isinstance(module, str) or not isinstance(args, list):
         return fallback
