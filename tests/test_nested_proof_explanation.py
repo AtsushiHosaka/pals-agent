@@ -289,7 +289,7 @@ def test_real_lean_cli_renders_opaque_automation(tmp_path: Path, native_lean: st
     assert "<summary" in rendered
     assert "sum_bound" in rendered
     assert "omega" in rendered
-    assert "Some steps are available only as Lean evidence." in rendered
+    assert "Some steps have partial explanations. See their Lean evidence for details." in rendered
 
 
 def test_real_lean_does_not_display_abandoned_alternatives(native_lean: str) -> None:
@@ -400,7 +400,7 @@ def test_real_lean_displays_a_curated_rule_name(tmp_path: Path, native_lean: str
     assert step["inference"]["displayNameSource"] == "catalog"
     assert step["inference"]["displayName"] == "Law of excluded middle"
     summary = trace["explanations"][step["id"]]
-    assert "We obtain p ∨ ¬p" in summary
+    assert "We conclude that p or (it is not the case that p)" in summary
     assert "Law of excluded middle" in summary
 
 
@@ -415,9 +415,9 @@ def test_real_lean_explains_assumptions_within_scope(tmp_path: Path, native_lean
     assert "P x → R x" in trace["statementConclusion"]
     assert "Let α be a type" in preamble
     assert "Let P, Q, and R be of type α → Prop" in preamble
-    assert "P x → Q x" in preamble
-    assert "Q x → R x" in preamble
-    assert "P x → R x" in preamble
+    assert "Assume that for every x of type α, if P x, then Q x." in preamble
+    assert "Assume that for every x of type α, if Q x, then R x." in preamble
+    assert "We will show that for every x of type α, if P x, then R x." in preamble
     assert "Let x" not in preamble
     assert trace["expositionStatus"] == "outlined"
 
@@ -436,9 +436,9 @@ def test_real_lean_explains_assumptions_within_scope(tmp_path: Path, native_lean
     assert "Assume Q x" in explanations[scoped_intro["id"]]
 
     assert inline["source"] == "have hqx : Q x := hPQ x hx"
-    assert "P x → Q x" in explanations[inline["id"]]
+    assert "if P x_1, then Q x_1" in explanations[inline["id"]]
     assert "obtain Q x" in explanations[inline["id"]]
-    assert "Q x → R x" in explanations[conclusion["id"]]
+    assert "if Q x, then R x" in explanations[conclusion["id"]]
     assert "obtain R x" in explanations[conclusion["id"]]
     rendered = render_html(trace)
     assert all(escape(sentence) in rendered for sentence in trace["preamble"])
@@ -464,8 +464,66 @@ def test_real_lean_ignores_an_unused_section_variable(tmp_path: Path, native_lea
     trace = json.loads(_run_cli(source, "scoped_identity", "json", native_lean))
     assert [binder["name"] for binder in trace["statementBinders"]] == ["p"]
     assert trace["statementConclusion"] == "p → p"
-    assert trace["preamble"] == ["Let p be a proposition.", "We will show that p → p."]
+    assert trace["preamble"] == ["Let p be a proposition.", "We will show that if p, then p."]
     introductions = [
         summary for summary in trace["explanations"].values() if summary.startswith("Assume p.")
     ]
     assert introductions == ["Assume p."]
+
+
+def test_structural_evidence_preserves_checked_congruence_and_have(
+    tmp_path: Path, native_lean: str
+) -> None:
+    source = tmp_path / "Structural.lean"
+    source.write_text(
+        """import Lean
+
+theorem structural_congruence (n m : Nat) (h : n = m) :
+    Nat.succ (n + 1) = Nat.succ (m + 1) ∧ 2 + n = 2 + m := by
+  have lifted (k : Nat) : k + n = k + m := congrArg (fun t => k + t) h
+  constructor
+  · congr 1
+    rw [h]
+  · exact lifted 2
+""",
+        encoding="utf-8",
+    )
+    trace = json.loads(_run_cli(source, "structural_congruence", "json", native_lean))
+    evidence = {
+        item["kind"]: item
+        for node in _nodes(trace["root"])
+        if (item := node.get("structuralEvidence"))
+    }
+    assert evidence["inlineHave"]["quantifiedBinders"][0]["name"] == "k"
+    assert evidence["inlineHave"]["inference"]["conclusion"] == "k + n = k + m"
+    assert evidence["congruence"]["function"] == "Nat.succ"
+    assert [goal["conclusion"] for goal in evidence["congruence"]["goals"]] == ["n + 1 = m + 1"]
+    assert len(evidence["constructor"]["goals"]) == 2
+
+
+def test_structural_evidence_preserves_introduced_conjuncts_and_subgoals(
+    tmp_path: Path, native_lean: str
+) -> None:
+    source = tmp_path / "Split.lean"
+    source.write_text(
+        """import Lean
+
+theorem structural_split (P Q : Prop) : P ∧ Q → Q ∧ P := by
+  rintro ⟨hp, hq⟩
+  constructor <;> assumption
+""",
+        encoding="utf-8",
+    )
+    trace = json.loads(_run_cli(source, "structural_split", "json", native_lean))
+    evidence = {
+        item["kind"]: item
+        for node in _nodes(trace["root"])
+        if (item := node.get("structuralEvidence"))
+    }
+    rintro = evidence["rintro"]
+    assert rintro["assumption"]["conclusion"] == "P ∧ Q"
+    assert [
+        (binder["name"], binder["type"]) for binder in rintro["goals"][0]["introducedBinders"]
+    ] == [("hp", "P"), ("hq", "Q")]
+    assert [goal["conclusion"] for goal in evidence["constructor"]["goals"]] == ["Q", "P"]
+    assert evidence["allSubgoals"]["closed"]
