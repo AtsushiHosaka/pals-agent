@@ -294,6 +294,32 @@
       "template": "{0} is a closed map",
       "arity": 1,
       "moduleRoot": "Mathlib"
+    },
+    "Commute": {
+      "en": "commutation",
+      "ja": "可換性",
+      "template": "{0} and {1} commute",
+      "arity": 2,
+      "moduleRoot": "Mathlib"
+    },
+    "IsUnit": {
+      "en": "invertibility",
+      "ja": "可逆性",
+      "template": "{0} is a unit",
+      "arity": 1,
+      "moduleRoot": "Mathlib"
+    },
+    "Filter.Tendsto": {
+      "en": "convergence",
+      "ja": "収束",
+      "template": "{0} tends to the filter {2} along {1}",
+      "arity": 3,
+      "moduleRoot": "Mathlib",
+      "variants": {
+        "point": "{0} tends to {2} as its argument approaches {1}",
+        "right": "{0} tends to {2} as its argument approaches {1} from the right",
+        "left": "{0} tends to {2} as its argument approaches {1} from the left"
+      }
     }
   },
   "declarations": {
@@ -734,6 +760,114 @@
     "abs_nonneg": {
       "en": "nonnegativity of absolute values",
       "ja": "絶対値は非負",
+      "kind": "description",
+      "moduleRoot": "Mathlib"
+    },
+    "LinearMap.toMatrix_apply": {
+      "en": "a matrix entry is the corresponding output coordinate of a basis vector",
+      "ja": "行列の成分は基底ベクトルの像の対応する座標",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "map_smul": {
+      "en": "the map preserves compatible scalar multiplication",
+      "ja": "写像は対応するスカラー倍を保つ",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Module.Basis.repr_self": {
+      "en": "the coordinates of a basis vector are one at its own index and zero elsewhere",
+      "ja": "基底ベクトルの座標は対応する成分が1で他は0",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Finsupp.smul_single": {
+      "en": "scaling a single-coordinate vector scales its one supported coordinate",
+      "ja": "一成分だけに支えを持つベクトルのスカラー倍はその成分のスカラー倍",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Finsupp.single_eq_same": {
+      "en": "a single-coordinate vector has its specified value at that index",
+      "ja": "一成分だけに支えを持つベクトルの対応する成分は指定された値",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Finsupp.single_eq_of_ne": {
+      "en": "a single-coordinate vector is zero at a different index",
+      "ja": "一成分だけに支えを持つベクトルの別の成分は0",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Matrix.diagonal.congr_simp": {
+      "en": "substitution of equal inputs and indices preserves a diagonal matrix entry",
+      "ja": "対角行列の成分は入力と添字を等しいものに置き換えても変わらない",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Matrix.diagonal_apply_eq": {
+      "en": "a diagonal entry is the corresponding specified value",
+      "ja": "対角成分は指定された対応する値",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "Matrix.diagonal_apply_ne": {
+      "en": "an off-diagonal entry is zero",
+      "ja": "非対角成分は0",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "smul_smul": {
+      "en": "successive scalar multiplications combine as a product",
+      "ja": "続けて行うスカラー倍はスカラーの積でまとめられる",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "mul_comm": {
+      "en": "commutativity of multiplication",
+      "ja": "積の可換性",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "mul_one": {
+      "en": "multiplication by one on the right leaves the value unchanged",
+      "ja": "右から1を掛けても値は変わらない",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "one_mul": {
+      "en": "multiplication by one on the left leaves the value unchanged",
+      "ja": "左から1を掛けても値は変わらない",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "one_div": {
+      "en": "one divided by a value is its inverse",
+      "ja": "1を値で割るとその逆数になる",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "div_inv_eq_mul": {
+      "en": "division by an inverse is multiplication by the original value",
+      "ja": "逆数で割ることは元の値を掛けることに等しい",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "eq_self": {
+      "en": "reflexive equality is true",
+      "ja": "同じ値どうしの等号は真",
+      "moduleRoot": "Init",
+      "kind": "description"
+    },
+    "map_zero": {
+      "en": "the map sends zero to zero",
+      "ja": "写像は0を0に移す",
+      "moduleRoot": "Mathlib",
+      "kind": "description"
+    },
+    "self_mem_nhdsWithin": {
+      "en": "the restricting set belongs to its within-neighborhood filter",
+      "ja": "制限先の集合はその相対近傍フィルターに属する",
       "kind": "description",
       "moduleRoot": "Mathlib"
     }

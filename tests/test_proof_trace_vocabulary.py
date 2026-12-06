@@ -315,7 +315,12 @@ def test_real_lean_exposes_a_certified_goal_simplification(
     assert certificate["before"] == "0 + x = y"
     assert certificate["after"] == "x = y"
     assert not certificate["closesGoal"]
-    assert step["detailStatus"] == "opaque"
+    assert certificate["complete"]
+    assert any(
+        (rewrite["before"], rewrite["after"], rewrite["rule"]) == ("0 + x", "x", "Nat.zero_add")
+        for rewrite in certificate["certificateSteps"]
+    )
+    assert step["detailStatus"] == "described"
     assert "reduces it to x = y" in trace["explanations"][step["id"]]
 
 
@@ -568,10 +573,22 @@ def test_real_linarith_keeps_equalities_and_contradiction_branches_distinct(
             ]
 
 
-def test_real_nlinarith_does_not_get_a_linear_only_explanation(
+def test_real_nlinarith_recovers_the_nonlinear_contradiction_certificate(
     linarith_trace: Callable[[str], dict[str, Any]],
 ) -> None:
     trace = linarith_trace("nonlinear_square_nonnegative")
-    assert all(
-        "linarithCertificate" not in node for node in _proof_steps(trace["root"]["children"])
+    certificates = [
+        node["linarithCertificate"]
+        for node in _proof_steps(trace["root"]["children"])
+        if "linarithCertificate" in node
+    ]
+    assert len(certificates) == 1
+    assert certificates[0]["complete"]
+    branch = certificates[0]["branches"][0]
+    assert branch["contradiction"] == "0 < 0"
+    assert "x ^ 2" in branch["combination"]
+    assert any(
+        evidence["rule"] == "sq_nonneg"
+        for term in branch["terms"]
+        for evidence in term.get("derivation", ())
     )

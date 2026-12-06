@@ -347,6 +347,24 @@ def _linarith_branch_lines(branch: dict[str, Any]) -> list[str]:
         if term.get("fromAssumption"):
             sources.append("the case assumption")
         origin = f" from {_english_list(sources)}" if sources else ""
+        derivation = term.get("derivation", ())
+        for evidence in derivation:
+            rule = evidence["rule"]
+            if rule == "sq_nonneg":
+                lines.append(f"A square is nonnegative, so {evidence['conclusion']}.")
+            elif len(evidence["premises"]) == 1 and rule == (
+                "Mathlib.Tactic.Linarith.sub_nonpos_of_le"
+            ):
+                lines.append(
+                    f"Subtract the right-hand side from the left in {evidence['premises'][0]} "
+                    f"to get {evidence['conclusion']}."
+                )
+            else:
+                inference = {**evidence, "displayName": rule}
+                if text := _inference_explanation("exact", inference):
+                    lines.append(text)
+        if derivation and term["coefficient"] == 1 and derivation[-1]["conclusion"] == comparison:
+            continue
         coefficient = term["coefficient"]
         if coefficient == 1:
             lines.append(f"Use {comparison}{origin}.")
@@ -360,6 +378,119 @@ def _linarith_branch_lines(branch: dict[str, Any]) -> list[str]:
         f"The same expression satisfies {branch['equation']}, yielding {branch['contradiction']}."
     )
     return lines
+
+
+def _claim(evidence: dict[str, Any]) -> str:
+    return concept_phrase(evidence.get("concept"), evidence["conclusion"])
+
+
+def _structural_explanation(evidence: dict[str, Any]) -> str:
+    kind = evidence["kind"]
+    initial = _claim(evidence["initial"])
+    goals = evidence["goals"]
+    if kind in {"branch", "exactBy"}:
+        return f"Proof that {initial}"
+    if kind == "allSubgoals":
+        return "Apply the following proof to each generated subgoal."
+    if kind == "changeTarget" and goals:
+        return f"By definition, the goal can be written as {_claim(goals[0])}."
+    if kind == "byCases" and (assumption := evidence.get("assumption")):
+        return (
+            f"Split the proof into the cases where {_claim(assumption)} holds and where it fails."
+        )
+
+    sentences: list[str] = []
+    if kind == "inlineHave":
+        claim = _claim(evidence["claim"])
+        sentences.append(f"Establish the intermediate claim that {claim}.")
+        sentences.extend(_binder_sentences(evidence.get("quantifiedBinders", [])))
+        if (inference := evidence.get("inference")) and (
+            reason := _inference_explanation("exact", inference)
+        ):
+            sentences.append(reason)
+        return " ".join(sentences)
+
+    if kind == "extensionality":
+        sentences.append(f"Prove {initial} by extensionality.")
+    elif kind == "congruence":
+        function = evidence.get("function")
+        if function:
+            sentences.append(f"Apply {function} to both sides of the following equality.")
+        else:
+            sentences.append("It suffices to show that the corresponding arguments are equal.")
+    elif kind == "filterUpwards":
+        premises = [_claim(premise) for premise in evidence.get("premises", ())]
+        if premises and not evidence.get("inferences"):
+            sentences.append(f"Use the eventual conditions {_english_list(premises)}.")
+    if kind == "obtain":
+        for hypothesis in evidence.get("hypotheses", ()):
+            claim = _claim(hypothesis["claim"])
+            if unpacked := hypothesis.get("unpacked"):
+                meaning = _claim(unpacked)
+                sentences.append(f"By {hypothesis['name']}, {meaning}.")
+            else:
+                sentences.append(f"Unpack hypothesis {hypothesis['name']}, which states {claim}.")
+    if evidence.get("substitutesEqualities"):
+        if assumption := evidence.get("assumption"):
+            sentences.append(f"Assume that {_claim(assumption)}.")
+        sentences.append("Substitute using the unpacked equalities.")
+    for established in evidence.get("established", ()):
+        sentences.append(f"Use the established fact that {_claim(established)}.")
+    for inference in evidence.get("inferences", ()):
+        if reason := _inference_explanation("exact", inference):
+            sentences.append(reason)
+    for goal in goals:
+        sentences.extend(_binder_sentences(goal.get("introducedBinders", [])))
+        sentences.append(f"Show that {_claim(goal)}.")
+    return " ".join(sentences)
+
+
+def _certificate_rewrite_lines(evidence: dict[str, Any]) -> list[str]:
+    lines = []
+    for step in evidence.get("certificateSteps", ()):
+        rule = step.get("rule")
+        name = declaration_term(rule, step.get("ruleModule", "")) if rule else None
+        label = name["en"] if name else rule
+        reason = f"Using {label}, " if label else ""
+        side = {"goal": " in the goal", "source": " in the supplied statement"}.get(
+            step.get("side"), ""
+        )
+        verb = "rewrite" if reason else "Rewrite"
+        sentence = f"{reason}{verb} {step['before']} as {step['after']}{side}."
+        if premises := step.get("premises"):
+            sentence += f" This uses {_english_list(premises)}."
+        lines.append(sentence)
+    return lines
+
+
+def _normalization_explanation(evidence: dict[str, Any]) -> str:
+    common = evidence["commonForm"]
+    sentences = []
+    for cancellation in evidence.get("cancellations", ()):
+        coefficients = _english_list([str(value) for value in cancellation["coefficients"]])
+        sentences.append(
+            f"The coefficients {coefficients} of {cancellation['term']} "
+            f"on the {cancellation['side']} cancel."
+        )
+    for expression in dict.fromkeys([evidence["left"], evidence["right"]]):
+        if expression != common:
+            sentences.append(f"Normalize {expression} to {common}.")
+    sentences.append(f"Both sides reduce to {common}, so they are equal.")
+    return " ".join(sentences)
+
+
+def _numeric_explanation(evidence: dict[str, Any]) -> str:
+    sentences = []
+    for check in evidence["checks"]:
+        for calculation in check.get("calculations", ()):
+            expression = calculation["expression"]
+            value = calculation["value"]
+            sentences.append(f"{expression} evaluates to {value}.")
+        numbers = f"{check['leftValue']} {check['relation']} {check['rightValue']}"
+        sentences.append(f"The numerical comparison is {numbers}.")
+    if name := evidence.get("contradictionHypothesis"):
+        sentences.append(f"This contradicts hypothesis {name}.")
+    return " ".join(dict.fromkeys(sentences))
 
 
 def _step_explanation(
@@ -376,7 +507,7 @@ def _step_explanation(
             return "Derive a contradiction from the recorded comparisons.", status
         return f"Prove {goal} by contradiction.", status
     if simpa := node.get("certifiedSimpa"):
-        return _simpa_explanation(simpa), "opaque"
+        return _simpa_explanation(simpa), "described" if simpa.get("complete") else "opaque"
     if positivity := node.get("positivityProof"):
         status = "described" if positivity.get("complete") else "opaque"
         return _positivity_explanation(positivity), status
@@ -384,16 +515,18 @@ def _step_explanation(
         text = _witness_explanation(node)
         if inference and (reason := _inference_explanation(kind, inference)):
             return f"{text} {reason}", "described"
-        return text, "opaque"
+        return text, "described" if node.get("structuralEvidence") else "opaque"
     if kind in {"apply", "exact", "assumption", "have"} and inference:
         inference_text = _inference_explanation(kind, inference)
         if inference_text:
             return inference_text, "described"
         if kind == "apply":
             return wording, "opaque"
+    if kind == "have" and len(claims) == 1 and node["children"]:
+        return f"Proof that {claims[0]}", "described"
+    if (evidence := node.get("structuralEvidence")) and (text := _structural_explanation(evidence)):
+        return text, "described"
     if kind == "have" and len(claims) == 1:
-        if node["children"]:
-            return f"Proof that {claims[0]}", "described"
         return f"Establish the intermediate claim {claims[0]} (see Lean evidence).", "opaque"
     if kind in {"intro", "intros"} and node.get("introducedBinders"):
         return " ".join(_binder_sentences(node["introducedBinders"])), "described"
@@ -427,17 +560,17 @@ def _step_explanation(
             sentences.append("This closes the goal.")
         if not node.get("simpRewriteTrace") and (lemmas := certificate.get("certificateLemmas")):
             sentences.append(f"The certificate uses {_english_list(lemmas)}.")
-        return " ".join(sentences), "opaque"
+        return " ".join(sentences), "described" if certificate.get("complete") else "opaque"
     if simp_trace := node.get("simpRewriteTrace"):
         if hypothesis := simp_trace.get("location"):
             return f"Simplify hypothesis {hypothesis} using the recorded rewrites.", "opaque"
         return "Simplify using the recorded rewrites.", "opaque"
-    if ring := node.get("certifiedRingNormalization"):
-        return (
-            f"Both ({ring['left']}) and ({ring['right']}) normalize to the same expression, "
-            "so they are equal.",
-            "opaque",
-        )
+    if normalization := node.get("certifiedAbelNormalization") or node.get(
+        "certifiedRingNormalization"
+    ):
+        return _normalization_explanation(normalization), "described"
+    if numeric := node.get("certifiedNumericCalculation"):
+        return _numeric_explanation(numeric), "described"
     if kind in {"case", "case'", "cdot"} and before:
         return f"In this branch, prove {before}.", status
     if kind in {"rwSeq", "rewriteSeq"} and before and after and before != after:
@@ -492,6 +625,27 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
                     ),
                 },
             }
+        if structural := node.get("structuralEvidence"):
+            structured = dict(structural)
+            if evidence := structured.get("inference"):
+                structured["inference"] = _display_inference(
+                    evidence, imported_names_only=imported_names_only
+                )
+            if inferences := structured.get("inferences"):
+                structured["inferences"] = [
+                    _display_inference(item, imported_names_only=imported_names_only)
+                    for item in inferences
+                ]
+            node = {**node, "structuralEvidence": structured}
+        for key in ("certifiedSimplification", "certifiedSimpa"):
+            if (certificate := node.get(key)) and certificate.get("certificateSteps"):
+                node = {
+                    **node,
+                    key: {
+                        **certificate,
+                        "certificateText": _certificate_rewrite_lines(certificate),
+                    },
+                }
         wording, status = _step_explanation(kind, node, inference)
         has_gaps = has_gaps or status == "opaque"
         explanations[node_id] = wording
@@ -535,6 +689,9 @@ def build_trace(raw: dict[str, Any], *, imported_names_only: bool = False) -> di
             "witnessInferences",
             "positivityProof",
             "certifiedRingNormalization",
+            "certifiedAbelNormalization",
+            "certifiedNumericCalculation",
+            "structuralEvidence",
         ):
             if key in node:
                 step[key] = node[key]
@@ -619,6 +776,14 @@ def _render_node(node: dict[str, Any], explanations: dict[str, str]) -> str:
         simplification = (
             f"<details><summary>Simplifier rewrites</summary><ol>{items}</ol></details>"
         )
+    if not simplification:
+        for key in ("certifiedSimplification", "certifiedSimpa"):
+            details = node.get(key, {}).get("certificateText", ())
+            if details:
+                items = "".join(f"<li>{html.escape(line)}</li>" for line in details)
+                simplification = (
+                    f"<details><summary>Verified simplification</summary><ol>{items}</ol></details>"
+                )
     arithmetic = ""
     if certificate := node.get("linarithCertificate"):
         for branch in certificate["branches"]:
@@ -670,6 +835,12 @@ def render_text(trace: dict[str, Any]) -> str:
             lines.append("  " * depth + trace["explanations"][node["id"]])
             for event in node.get("simpRewriteTrace", {}).get("events", ()):
                 lines.append("  " * (depth + 1) + event["text"])
+            if not node.get("simpRewriteTrace"):
+                for key in ("certifiedSimplification", "certifiedSimpa"):
+                    lines.extend(
+                        "  " * (depth + 1) + line
+                        for line in node.get(key, {}).get("certificateText", ())
+                    )
             for branch in node.get("linarithCertificate", {}).get("branches", ()):
                 if assumption := branch.get("assumption"):
                     lines.append("  " * (depth + 1) + f"Assume {assumption}.")

@@ -469,3 +469,61 @@ def test_real_lean_ignores_an_unused_section_variable(tmp_path: Path, native_lea
         summary for summary in trace["explanations"].values() if summary.startswith("Assume p.")
     ]
     assert introductions == ["Assume p."]
+
+
+def test_structural_evidence_preserves_checked_congruence_and_have(
+    tmp_path: Path, native_lean: str
+) -> None:
+    source = tmp_path / "Structural.lean"
+    source.write_text(
+        """import Lean
+
+theorem structural_congruence (n m : Nat) (h : n = m) :
+    Nat.succ (n + 1) = Nat.succ (m + 1) ∧ 2 + n = 2 + m := by
+  have lifted (k : Nat) : k + n = k + m := congrArg (fun t => k + t) h
+  constructor
+  · congr 1
+    rw [h]
+  · exact lifted 2
+""",
+        encoding="utf-8",
+    )
+    trace = json.loads(_run_cli(source, "structural_congruence", "json", native_lean))
+    evidence = {
+        item["kind"]: item
+        for node in _nodes(trace["root"])
+        if (item := node.get("structuralEvidence"))
+    }
+    assert evidence["inlineHave"]["quantifiedBinders"][0]["name"] == "k"
+    assert evidence["inlineHave"]["inference"]["conclusion"] == "k + n = k + m"
+    assert evidence["congruence"]["function"] == "Nat.succ"
+    assert [goal["conclusion"] for goal in evidence["congruence"]["goals"]] == ["n + 1 = m + 1"]
+    assert len(evidence["constructor"]["goals"]) == 2
+
+
+def test_structural_evidence_preserves_introduced_conjuncts_and_subgoals(
+    tmp_path: Path, native_lean: str
+) -> None:
+    source = tmp_path / "Split.lean"
+    source.write_text(
+        """import Lean
+
+theorem structural_split (P Q : Prop) : P ∧ Q → Q ∧ P := by
+  rintro ⟨hp, hq⟩
+  constructor <;> assumption
+""",
+        encoding="utf-8",
+    )
+    trace = json.loads(_run_cli(source, "structural_split", "json", native_lean))
+    evidence = {
+        item["kind"]: item
+        for node in _nodes(trace["root"])
+        if (item := node.get("structuralEvidence"))
+    }
+    rintro = evidence["rintro"]
+    assert rintro["assumption"]["conclusion"] == "P ∧ Q"
+    assert [
+        (binder["name"], binder["type"]) for binder in rintro["goals"][0]["introducedBinders"]
+    ] == [("hp", "P"), ("hq", "Q")]
+    assert [goal["conclusion"] for goal in evidence["constructor"]["goals"]] == ["Q", "P"]
+    assert evidence["allSubgoals"]["closed"]

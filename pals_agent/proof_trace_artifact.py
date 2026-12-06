@@ -80,6 +80,9 @@ def build_proof_trace_artifact(
             "linarithCertificate",
             "simpRewriteTrace",
             "certifiedRingNormalization",
+            "certifiedAbelNormalization",
+            "certifiedNumericCalculation",
+            "structuralEvidence",
         ):
             if key in node:
                 result[key] = node[key]

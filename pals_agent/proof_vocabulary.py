@@ -90,4 +90,8 @@ def concept_phrase(concept: object, fallback: str) -> str:
         or not all(isinstance(arg, str) and arg for arg in args)
     ):
         return fallback
-    return str(entry["template"].format(*args))
+    variant = concept.get("variant")
+    template = entry["template"]
+    if isinstance(variant, str):
+        template = entry.get("variants", {}).get(variant, template)
+    return str(template.format(*args))
