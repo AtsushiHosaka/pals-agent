@@ -14,11 +14,11 @@ from pals_agent._worker.constants import (
     _SQS_FAILED_DELIVERY_LIMIT,
     _SQS_OUTAGE_LIMIT_SECONDS,
 )
+from pals_agent._worker.finalize_stage import _FinalizeStageMixin
 from pals_agent._worker.ports import WorkerSqsUnavailableError
-from pals_agent._worker.proof_jobs import _ProofJobsMixin
 
 
-class _LoopMixin(_ProofJobsMixin):
+class _LoopMixin(_FinalizeStageMixin):
     """The receive loop of ``SqsProofWorker``."""
 
     __slots__ = ()
