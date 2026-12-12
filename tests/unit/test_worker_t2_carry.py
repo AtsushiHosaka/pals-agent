@@ -397,7 +397,8 @@ def test_the_review_adoption_waits_for_the_reviewers_whole_attempt_budget() -> N
     import re
     from pathlib import Path
 
-    source = Path(__file__).resolve().parents[2].joinpath("pals_agent/worker.py").read_text()
+    package = Path(__file__).resolve().parents[2].joinpath("pals_agent/_worker")
+    source = package.joinpath("review_stage.py").read_text()
     # With the heterogeneous race on, the adopt wait equals the visibility extension's bound
     # (3 attempts + margin); off, it stays the review's timeout (the pre-race value).
     assert re.search(
