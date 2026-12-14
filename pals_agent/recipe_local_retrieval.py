@@ -1,7 +1,9 @@
 """Bounded local candidate ranking, never mathematical correspondence evidence.
 
-Fresh full catalog statements define the vocabulary. No topic aliases, question
-patterns, model calls, cache or proof/answer changes are part of retrieval.
+Fresh full catalog statements and stored answers define the vocabulary. No topic
+aliases, question patterns, model calls, cache or proof/answer changes are part of
+retrieval. Answers name the method and the objects in words that a symbolic
+statement often omits, so paraphrased questions can still reach their entry.
 """
 
 from __future__ import annotations
@@ -22,6 +24,10 @@ def _features(text: str) -> collections.Counter[str]:
     return collections.Counter(
         text[i : i + n] for n in (2, 3, 4) for i in range(max(0, len(text) - n + 1))
     )
+
+
+def _ranked_text(row: dict[str, Any]) -> str:
+    return _normalize(f"{row['statement']}\n{row.get('answer', '')}")
 
 
 def _norm(vector: dict[str, float]) -> float:
@@ -57,7 +63,7 @@ def rank(rows: list[dict[str, Any]], original_question: str) -> tuple[str, ...]:
         or len(original_question.encode()) > 20000
     ):
         raise ValueError("local_retrieval_query_invalid")
-    counts = [_features(_normalize(row["statement"])) for row in ordered]
+    counts = [_features(_ranked_text(row)) for row in ordered]
     frequency = collections.Counter(term for count in counts for term in count)
     idf = {term: math.log((len(rows) + 1) / (count + 1)) + 1 for term, count in frequency.items()}
     vectors = [{term: count * idf[term] for term, count in row.items()} for row in counts]
