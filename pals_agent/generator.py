@@ -146,7 +146,7 @@ class HybridLeanGenerator:
             )
         except (OllamaError, OpenAIError, MlxError) as exc:
             return self._failed_proof(
-                f"[{self.provider}-error] repair generation failed: {exc}",
+                _provider_error_output(self.provider, "repair generation", exc),
                 draft=feedback.previous_draft,
                 sketch=feedback.previous_sketch,
             )
@@ -252,6 +252,17 @@ class HybridLeanGenerator:
                         route=None,
                     )
                 )
+                if kind := _failure_kind(exc):
+                    raise RepairRouteSelectionError(
+                        f"{provider} failed during DSP repair route selection.",
+                        prompt=current_prompt,
+                        model=model,
+                        provider=provider,
+                        elapsed_ms=_elapsed_ms(started_at),
+                        attempt_outputs=tuple(attempt_outputs),
+                        selector_attempts=tuple(selector_attempts),
+                        provider_failure=kind,
+                    ) from exc
             except RepairRouteSelectionError as exc:
                 last_error = exc
                 selector_attempts.append(
@@ -350,7 +361,7 @@ class HybridLeanGenerator:
             return GeneratedDraft(
                 text="",
                 model=model,
-                raw_model_output=f"[{provider}-error] draft generation failed: {exc}",
+                raw_model_output=_provider_error_output(provider, "draft generation", exc),
                 prompt=prompt,
                 provider=provider,
                 reasoning_effort=effort,
@@ -407,7 +418,7 @@ class HybridLeanGenerator:
             return GeneratedSketch(
                 lean_code="",
                 model=model,
-                raw_model_output=f"[{provider}-error] sketch generation failed: {exc}",
+                raw_model_output=_provider_error_output(provider, "sketch generation", exc),
                 prompt=prompt,
                 provider=provider,
                 reasoning_effort=effort,
@@ -563,7 +574,7 @@ class HybridLeanGenerator:
                 raw_model_output = client.generate(model=model, prompt=prompt)
         except (OllamaError, OpenAIError, MlxError) as exc:
             return self._failed_proof(
-                f"[{provider}-error] prove generation failed: {exc}",
+                _provider_error_output(provider, "prove generation", exc),
                 draft=draft,
                 sketch=sketch,
                 model=model,
@@ -774,6 +785,17 @@ def _has_sorry_gap(lean_code: str) -> bool:
 
 def _generation_error_with_raw_output(error: str, raw_model_output: str) -> str:
     return f"{error}\n\n[raw-model-output]\n{raw_model_output}"
+
+
+def _failure_kind(exc: Exception) -> str | None:
+    return exc.failure_kind if isinstance(exc, OpenAIError) else None
+
+
+def _provider_error_output(provider: str, action: str, exc: Exception) -> str:
+    """The `[provider-error]` text of a failed call; the pipeline reads the closed tag."""
+    kind = _failure_kind(exc)
+    tag = f"[provider-failure:{kind}] " if kind else ""
+    return f"[{provider}-error] {tag}{action} failed: {exc}"
 
 
 def _elapsed_ms(started_at: float) -> int:

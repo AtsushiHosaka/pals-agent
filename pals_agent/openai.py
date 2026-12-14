@@ -42,6 +42,35 @@ class OpenAIError(RuntimeError):
         super().__init__(message)
         self.private_diagnostics = sanitize_openai_diagnostics(private_diagnostics)
 
+    @property
+    def failure_kind(self) -> str | None:
+        """Closed label of a provider failure that a proof repair cannot fix, else None.
+
+        The client has already made whatever retries a transient failure gets, so the caller
+        must not spend another model call on it. None (a body that could not be used, or no
+        text) stays an ordinary failed generation.
+        """
+        details = self.private_diagnostics
+        if (
+            details.get("stage") == "response_status"
+            or details.get("response_status", "completed") != "completed"
+        ):
+            return "incomplete"
+        stage = details.get("stage")
+        if stage == "transport":
+            return "unavailable"
+        if stage in {"configuration", "model"}:
+            return "rejected"
+        if stage == "http":
+            if "insufficient_quota" in (
+                details.get("provider_code"), details.get("provider_type")
+            ):
+                return "quota"
+            if details.get("http_status") in _RETRYABLE_STATUSES:
+                return "unavailable"
+            return "rejected"
+        return None
+
 
 @dataclass(frozen=True, slots=True)
 class OpenAIResponsesClient:
@@ -238,6 +267,13 @@ class OpenAIResponsesClient:
             raise OpenAIError(
                 "OpenAI response did not contain text.",
                 private_diagnostics=response_failure_diagnostics(body, "empty_text"),
+            )
+        # A cut-off or failed response is never a success, whatever text it carries. It fails
+        # without a retry at a higher output limit: a second billed call is the caller's choice.
+        if body.get("status", "completed") != "completed" or body.get("incomplete_details"):
+            raise OpenAIError(
+                "OpenAI response did not complete",
+                private_diagnostics=response_failure_diagnostics(body, "response_status"),
             )
         if response_callback is not None:
             response_id = body.get("id")

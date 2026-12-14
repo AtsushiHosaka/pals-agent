@@ -7,6 +7,7 @@ every name.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, replace
 from typing import Any, cast
 
@@ -24,6 +25,13 @@ from pals_agent.models import (
     RepairRouteDecision,
     VerificationResult,
 )
+
+_PROVIDER_FAILURE_TAG = re.compile(r"^\[provider-failure:([a-z]+)\] ")
+
+
+def _is_provider_failure(diagnostic: Diagnostic) -> bool:
+    """True for a model provider failure that no repair can fix."""
+    return "provider_failure" in (diagnostic.metadata or {})
 
 
 def _attempt_metadata(
@@ -91,6 +99,10 @@ def _termination_reason(
         return "verified"
 
     codes = {diagnostic.code for diagnostic in diagnostics}
+    # The API's termination vocabulary is closed and has no provider reason; the diagnostic's
+    # `provider_failure` metadata keeps it apart from other non-repairable failures.
+    if any(_is_provider_failure(diagnostic) for diagnostic in diagnostics):
+        return "non_repairable_failure"
     if "pals.repair_route_selection_failed" in codes:
         return "repair_route_selection_failed"
     if "pals.repair_generator_unavailable" in codes:
@@ -153,10 +165,13 @@ def _attribute_empty_generation(
 
 def _generation_diagnostic(generated: GeneratedProof) -> Diagnostic:
     if generated.raw_model_output.startswith("[openai-error]"):
+        message = generated.raw_model_output.removeprefix("[openai-error] ").strip()
+        tag = _PROVIDER_FAILURE_TAG.match(message)
         return Diagnostic(
             severity="error",
             code="openai.error",
-            message=generated.raw_model_output.removeprefix("[openai-error] ").strip(),
+            message=message[tag.end():] if tag else message,
+            metadata={"provider_failure": tag.group(1)} if tag else None,
         )
     if generated.raw_model_output.startswith("[ollama-error]"):
         return Diagnostic(

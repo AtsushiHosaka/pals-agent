@@ -55,6 +55,8 @@ _NON_REPAIRABLE_DIAGNOSTIC_CODES = frozenset(
         "lake.not_found",
         "lean.not_found",
         "lean.project_not_found",
+        "lean.prlimit_not_found",
+        "lean.sandbox_setup_failed",
     }
 )
 

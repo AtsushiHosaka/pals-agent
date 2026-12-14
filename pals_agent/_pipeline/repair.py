@@ -19,7 +19,7 @@ from pals_agent._pipeline.repair_policy import (
     _select_repair_route,
 )
 from pals_agent._pipeline.request_context import _request_context
-from pals_agent._pipeline.trace import _emit
+from pals_agent._pipeline.trace import _emit, _is_provider_failure
 from pals_agent._pipeline.types import (
     _NON_REPAIRABLE_DIAGNOSTIC_CODES,
     EARLY_STOP_DIAGNOSTIC_CODE,
@@ -129,6 +129,7 @@ class _RepairMixin(_GenerationMixin):
     ) -> RepairGeneration | None:
         if any(
             diagnostic.code in _NON_REPAIRABLE_DIAGNOSTIC_CODES
+            or _is_provider_failure(diagnostic)
             for diagnostic in feedback_diagnostics
         ):
             return None
@@ -208,6 +209,17 @@ class _RepairMixin(_GenerationMixin):
                 base_feedback,
             )
         except RepairRouteSelectionError as exc:
+            if exc.provider_failure:
+                # Not a selection failure: the run ends as the provider failure it is.
+                cumulative_diagnostics.append(
+                    Diagnostic(
+                        severity="error",
+                        code="openai.error",
+                        message=str(exc),
+                        metadata={"provider_failure": exc.provider_failure},
+                    )
+                )
+                return None
             route_failure_metadata = {
                 "prompt": exc.prompt,
                 "model": exc.model,

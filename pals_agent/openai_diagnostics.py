@@ -27,6 +27,7 @@ _ENUMS = {
         "output",
         "content",
         "empty_text",
+        "response_status",
     },
     "transport_kind": {"deadline", "response_too_large", "transport_error", "unknown"},
     "provider_code": {

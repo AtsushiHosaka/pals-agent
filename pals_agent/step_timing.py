@@ -185,7 +185,7 @@ def classify_openai_error(diagnostics: Mapping[str, Any] | None) -> str:
         return "model_mismatch"
     if stage == "configuration":
         return "config_error"
-    if stage in {"json", "structured_status", "output", "content"}:
+    if stage in {"json", "structured_status", "response_status", "output", "content"}:
         return "malformed"
     return "error"
 

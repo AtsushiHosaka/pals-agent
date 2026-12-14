@@ -49,8 +49,11 @@ class RepairRouteSelectionError(RuntimeError):
         elapsed_ms: int = 0,
         attempt_outputs: tuple[str, ...] = (),
         selector_attempts: tuple[RepairRouteAttemptEvidence, ...] = (),
+        provider_failure: str | None = None,
     ) -> None:
         super().__init__(message)
+        # Set when the provider, not the answer, failed: selection stopped without retrying.
+        self.provider_failure = provider_failure
         self.prompt = prompt
         self.model = model
         self.provider = provider

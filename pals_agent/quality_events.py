@@ -252,7 +252,7 @@ _REASON_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,40}(?:=[A-Za-z0-9_.]{1,40})?$")
 _EXCEPTION_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _REASON_KINDS: Final = frozenset({"deadline", "review", "validation", "provider", "exception"})
 _MODEL_OUTPUT_STAGES: Final = frozenset({
-    "json", "model", "structured_status", "output", "content", "empty_text",
+    "json", "model", "structured_status", "response_status", "output", "content", "empty_text",
 })
 
 
