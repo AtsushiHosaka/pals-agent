@@ -26,7 +26,8 @@ no further hypothesis. The proof does not use a shortcut continuity lemma. It ta
 `|x²-a²| = |x-a||x+a|`. The stored answer carries the same δ and the same chain, with inline
 KaTeX only and no headings. The statement ends with an English gloss on purpose: the local
 2–4-gram ranker reads only `statement`, and without the gloss English requests fall outside the
-five-entry judge window.
+five-entry judge window. The ranker has since started reading the stored answer as well; the gloss
+remains part of the statement.
 
 The authoring manifest binds the toolchain frozen by `requested-math-seeds-v1`
 (`lean-4.32.0-rc1-mathlib-8b62164d-aws-v2`, verifier hash `8a13da18…`). **That is the last binding

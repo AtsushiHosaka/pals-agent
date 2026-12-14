@@ -53,6 +53,16 @@ def test_each_fresh_catalog_change_rebuilds_rank_without_cross_claim_result_cach
     assert rank(candidates, question)[0] == candidates[1]["entry_sha256"]
 
 
+def test_stored_answer_brings_a_worded_question_to_a_symbolic_statement():
+    candidates = rows(8)
+    target = max(candidates, key=lambda row: row["entry_sha256"])
+    target["statement"] = "$(ac+bd)^2\\leq(a^2+b^2)(c^2+d^2)$"
+    question = "対応する数どうしを掛けて足した値の二乗の不等式"
+    assert target["entry_sha256"] not in rank(candidates, question)
+    target["answer"] = "対応する数どうしを掛けて足した値の二乗は、二乗和の積以下である。"
+    assert rank(candidates, question)[0] == target["entry_sha256"]
+
+
 @pytest.mark.parametrize("count", [0, 33])
 def test_out_of_contract_catalog_size_is_refused(count):
     with pytest.raises(ValueError):
