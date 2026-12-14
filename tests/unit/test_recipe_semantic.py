@@ -24,7 +24,7 @@ from pals_agent.recipe_semantic_contract import (
     read_batch,
 )
 from pals_agent.token_meter import TokenMeter, token_meter_scope
-from pals_agent.usage import usage_scope
+from pals_agent.usage import PRICE_SNAPSHOTS, usage_scope
 from tests.unit.test_proof_request_worker import ApiBoundary
 from tests.unit.test_proof_reuse import CatalogBoundary
 from tests.unit.test_recipe_exact_input import recipe, request
@@ -164,9 +164,9 @@ def test_real_two_call_path_matches_stored_source_and_complete_usage_without_int
     assert result.outcome == "answered"
     assert result.answer["text"] == batch["recipes"][0]["answer"]
     assert len(provider.calls) == len(records) == 2
+    assert sorted(call["model"] for call in provider.calls) == ["gpt-6-luna", "gpt-6.1-terra"]
     assert all(
-        call["model"] == "gpt-6-luna"
-        and call["reasoning"] == {"effort": "low"}
+        call["reasoning"] == {"effort": "low"}
         and call["service_tier"] == "default"
         and call["store"] is False
         and call["max_output_tokens"] == 1536
@@ -418,6 +418,119 @@ def test_independent_nonacceptance_stays_diagnostic_and_retains_costs():
     assert result.evidence["recipe_semantic_attempt"]["review"]["result"]["action"] == "miss"
 
 
+class AtomicLedger(Ledger):
+    def __init__(self, events):
+        super().__init__(events)
+        self.atomic = []
+
+    def record_semantic_token_result(self, payload, *, timeout_seconds):
+        self.atomic.append(copy.deepcopy(payload))
+
+
+def _with_judge(provider, response_id, change):
+    original = provider.request
+
+    def changed(**kwargs):
+        response = original(**kwargs)
+        body = json.loads(response.body)
+        if body.get("id") == response_id:
+            value = json.loads(body["output"][0]["content"][0]["text"])
+            change(value)
+            body["output"][0]["content"][0]["text"] = json.dumps(value)
+        return HttpResponse(200, json.dumps(body).encode())
+
+    provider.request = changed
+
+
+def _with_review(provider, change):
+    _with_judge(provider, "resp_review_b", change)
+
+
+def _attempt(provider, r, batch):
+    return attempt(
+        OpenAIResponsesClient(api_key="test", transport=provider),
+        r,
+        batch["claim_id"],
+        lambda: batch,
+        deadline=time.monotonic() + 30,
+    )
+
+
+@pytest.mark.parametrize("narrow", ["resp_assessment_a", "resp_review_b"])
+def test_a_reading_only_one_approving_judge_called_relevant_still_applies(narrow):
+    r, batch, verdict = inputs()
+    provider = Provider(verdict)
+
+    def change(value):
+        value["relevant_conventions"] = ["natural_zero"]
+
+    _with_judge(provider, narrow, change)
+    result = _attempt(provider, r, batch)
+    assert result.answer is not None
+    assert [v["id"] for v in result.evidence["applied_conventions"]] == [
+        "natural_zero",
+        "zero_pow_zero",
+    ]
+
+
+@pytest.mark.parametrize("position", ["resp_assessment_a", "resp_review_b"])
+def test_a_reading_the_request_lacks_from_either_judge_alone_withholds_reuse(position):
+    r, batch, verdict = inputs()
+    r["math_conventions"] = {"policy": "ask", "choices": {"natural_zero": "include"}}
+    verdict["relevant_conventions"] = ["natural_zero"]
+    provider = Provider(verdict)
+
+    def change(value):
+        value["relevant_conventions"] = ["natural_zero", "zero_pow_zero"]
+
+    _with_judge(provider, position, change)
+    result = _attempt(provider, r, batch)
+    assert result.answer is None and set(result.evidence) == {"recipe_semantic_attempt"}
+
+
+def test_both_judges_are_told_not_to_close_an_open_scope_for_a_candidate():
+    r, batch, verdict = inputs()
+    provider = Provider(verdict)
+    _attempt(provider, r, batch)
+    assert len(provider.calls) == 2
+    for call in provider.calls:
+        policy = call["input"].split("\nCATALOG_DATA:\n")[0]
+        gate = policy.index("SCOPE GATE.")
+        assert "A value fixed by a candidate must not fill it in." in " ".join(policy.split())
+        assert gate < policy.index("Set reuse ONLY if one unique candidate")
+
+
+def test_only_the_second_judge_uses_the_review_model_and_both_persist_atomically():
+    r, batch, verdict = inputs()
+    provider = Provider(verdict)
+    ledger = AtomicLedger([])
+    meter = TokenMeter(ledger, OP, r["id"], batch["claim_id"], time.monotonic() + 30)
+    with usage_scope(lambda _record: None), token_meter_scope(meter):
+        result = _attempt(provider, r, batch)
+    assert result.answer is not None and not meter.failed
+    assert ledger.receipts == []
+    assert {
+        (v["usage"]["model_role"], v["usage"]["model"], v["usage"]["price_snapshot_id"])
+        for v in ledger.atomic
+    } == {
+        ("recipe_semantic_assessment", "gpt-6-luna", PRICE_SNAPSHOTS["gpt-6-luna"]),
+        ("token_answer_qa", "gpt-6.1-terra", PRICE_SNAPSHOTS["gpt-6.1-terra"]),
+    }
+
+
+def test_opposite_verdicts_on_the_request_never_reach_consensus():
+    r, batch, verdict = inputs()
+    verdict["tasks"] = [{"kind": "decide", "answer_relation": "answers_true"}]
+    provider = Provider(verdict)
+
+    def change(value):
+        value["tasks"] = [{"kind": "decide", "answer_relation": "answers_false"}]
+
+    _with_review(provider, change)
+    result = _attempt(provider, r, batch)
+    assert result.answer is None and set(result.evidence) == {"recipe_semantic_attempt"}
+
+
 def test_shared_actual_provider_id_cannot_be_recast_as_two_independent_reviews():
     r, batch, verdict = inputs()
     provider = Provider(verdict)
@@ -494,7 +607,7 @@ def test_recipe_batch_client_uses_current_claim_and_bounded_authenticated_endpoi
 
 
 def test_runtime_schema_and_compound_task_policy_have_explicit_golden_bytes():
-    """Explicit compound-task delta from v12; static schema remains v6.
+    """Explicit compound-task and scope-gate delta from v12; static schema remains v6.
 
     New golden bytes identify the changed prompt, not a new provider measurement,
     catalog admission or production latency result.
@@ -504,7 +617,7 @@ def test_runtime_schema_and_compound_task_policy_have_explicit_golden_bytes():
     from pals_agent import recipe_semantic_contract as contract
 
     assert hashlib.sha256(contract.BASE.encode()).hexdigest() == (
-        "6ece96d39ce5526c14dbeb8ca6e20ed1e7a22bbe5d3c925fcc3348ffe3c3517a"
+        "6d5078fa155a6631bea0545c0bce4da556c70591410c63b0904e54021f3fe1cd"
     )
     assert hashlib.sha256(rfc8785.dumps(contract.SCHEMA)).hexdigest() == (
         "800d484003ee988403d102d99d4dc071dfc572c3dfa9e756932accde775ab2df"
@@ -523,8 +636,8 @@ def test_runtime_schema_and_compound_task_policy_have_explicit_golden_bytes():
         retrieved_entry_sha256s=[batch["recipes"][0]["entry_sha256"]],
     )
     assert {role: hashlib.sha256(value.encode()).hexdigest() for role, value in result.items()} == {
-        "assessment": "d956ec60496799999345f6155b5b724c51d8ad53d28090d16bddfa619439327b",
-        "review": "554439c60e639b5a0b1be47f3c0d57ad925bd84b514c9cf5203fa2d6ded215dd",
+        "assessment": "8ea0f815ec0695d3ba2c0e364081e79e084a9cff48a5c97bcfa834798985603a",
+        "review": "422f6d3c0baa65fa66d5a074573c361b1cb63091cfadcc295463c73ee4aab881",
     }
 
 
