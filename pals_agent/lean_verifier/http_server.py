@@ -39,6 +39,17 @@ _ERROR_SCHEMA_VERSION: Final = "pals.isolated-verifier-error.v1"
 _INTERRUPTED_FAILURES: Final = frozenset(
     {"verifier_compile_interrupted", "verifier_compile_deadline_interrupted"}
 )
+# Failures that say nothing about the source; all are answered 503.
+_RETRYABLE_FAILURES: Final = _INTERRUPTED_FAILURES | {"verifier_unavailable"}
+_COMPILER_UNAVAILABLE_CODES: Final = frozenset(
+    {
+        "lake.not_found",
+        "lean.not_found",
+        "lean.project_not_found",
+        "lean.prlimit_not_found",
+        "lean.sandbox_setup_failed",
+    }
+)
 _ADMISSION_REQUEST_SCHEMA_VERSION: Final = "pals.recipe-admission-verifier-request.v1"
 _ADMISSION_RESULT_SCHEMA_VERSION: Final = "pals.recipe-admission-verifier-result.v1"
 _ADMISSION_COMMAND_SCHEMA_VERSION: Final = "pals.recipe-admission-compiler-command.v1"
@@ -451,7 +462,7 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
         failure_code = _failure_code(result)
         if failure_code == "verifier_timeout":
             self._error(504, failure_code, request["proof_job_id"], retryable=True)
-        elif failure_code in _INTERRUPTED_FAILURES:
+        elif failure_code in _RETRYABLE_FAILURES:
             self._error(503, failure_code, request["proof_job_id"], retryable=True)
         else:
             self._error(
@@ -519,7 +530,7 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
 
         if not result.success:
             failure_code = _failure_code(result)
-            if failure_code in _INTERRUPTED_FAILURES:
+            if failure_code in _RETRYABLE_FAILURES:
                 # The admission transport's retryable registry is closed; see the busy path above.
                 self._admission_error(
                     503,
@@ -946,6 +957,9 @@ def _failure_code(result: VerificationResult) -> str:
         return "verifier_compile_deadline_interrupted"
     if any(item.code == COMPILE_INTERRUPTED for item in result.diagnostics):
         return "verifier_compile_interrupted"
+    # The compiler never judged the source, so this must not become a paid proof repair.
+    if any(item.code in _COMPILER_UNAVAILABLE_CODES for item in result.diagnostics):
+        return "verifier_unavailable"
     if any(item.code in {"lean.timeout", "lean.verifier_timeout"} for item in result.diagnostics):
         return "verifier_timeout"
     return "verifier_compile_failed"
