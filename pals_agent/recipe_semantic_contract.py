@@ -381,6 +381,23 @@ _LIBRARY_LEMMA_POLICY = (
     "the exact stored Lean source; no new compile is claimed for this request.\n\n"
 )
 
+_SCOPE_GATE = (
+    "SCOPE GATE. Read the ORIGINAL request by itself before comparing it with any candidate. A "
+    "scope-determining\nterm the request leaves open stays open: how many objects or terms, which "
+    "dimension, whether an index set is\nfinite or infinite, which ambient type or domain. A value "
+    "fixed by a candidate must not fill it in. A plural or\na collective phrase without a stated "
+    'count ("the numbers", "all of them", "sum everything") does not mean a\nparticular small '
+    'count, and "two lists" states how many lists, not how long they are. Reuse only when the\n'
+    "candidate covers every reading a learner could reasonably mean. Proving one such reading is "
+    "specialization even\nwhen that reading is the one the candidate makes easiest. If a candidate "
+    "covers only some readings, record the\nopen term in unresolved and use needs_input, or miss "
+    "if another shown candidate would be needed. This gate does\nnot apply when the request states "
+    "the scope, when standard notation or a standard theorem name fixes it, or when\nthe only "
+    "difference is a representation change or bound-variable naming allowed above.\n\n"
+)
+
+_REUSE_GATE_ANCHOR = "Set reuse ONLY if one unique candidate is certainly suitable"
+
 _COMPLETE_CATALOG_POLICY = (
     "The batch is COMPLETE for the current bounded catalog. Inspect every candida"
     "te; ranking/position, familiar\nnames, topical similarity and repeated keywor"
@@ -394,8 +411,11 @@ _ANSWER_GATE_ANCHOR = (
 
 need(BASE.count(_COMPLETE_CATALOG_POLICY) == 1, "complete_catalog_policy_anchor_changed")
 need(BASE.count(_ANSWER_GATE_ANCHOR) == 1, "answer_gate_policy_anchor_changed")
-BASE = BASE.replace(_COMPLETE_CATALOG_POLICY, SUBSET_POLICY).replace(
-    _ANSWER_GATE_ANCHOR, _LIBRARY_LEMMA_POLICY + _ANSWER_GATE_ANCHOR
+need(BASE.count(_REUSE_GATE_ANCHOR) == 1, "reuse_gate_policy_anchor_changed")
+BASE = (
+    BASE.replace(_COMPLETE_CATALOG_POLICY, SUBSET_POLICY)
+    .replace(_ANSWER_GATE_ANCHOR, _LIBRARY_LEMMA_POLICY + _ANSWER_GATE_ANCHOR)
+    .replace(_REUSE_GATE_ANCHOR, _SCOPE_GATE + _REUSE_GATE_ANCHOR)
 )
 
 # Sent only for a statement that spells out a convention with no known reading, so every
@@ -765,12 +785,10 @@ def consensus(
 
     if tasks(left) != tasks(right):
         return None
-    if set(left["relevant_conventions"]) != set(right["relevant_conventions"]):
-        return None
     # A well-formed review can cite a reading this request has no setting for, for example
     # one the learner wrote in the statement. That withholds reuse as needs_input does; it
     # is not malformed output, and no receipt can record a reading the claim did not supply.
-    if not set(left["relevant_conventions"]) <= known_conventions.keys():
+    if not set(applied_conventions(left, right)) <= known_conventions.keys():
         return None
     # Different valid paraphrase scope wording is diagnostic; it is not a fabricated
     # canonical AST. Both independent full-scope/answer approvals remain required.
@@ -781,6 +799,11 @@ def consensus(
     ]
     need(len(selected) == 1, "consensus_selected_unknown")
     return cast(dict[str, Any], selected[0])
+
+
+def applied_conventions(left: dict[str, Any], right: dict[str, Any]) -> list[str]:
+    """Every reading either approving judge called relevant; none is dropped by disagreement."""
+    return sorted({*left["relevant_conventions"], *right["relevant_conventions"]})
 
 
 def fresh_plain_request(request: dict[str, Any]) -> bool:
