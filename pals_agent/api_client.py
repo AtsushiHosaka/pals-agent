@@ -250,6 +250,17 @@ class PalsApiClient:
             max_response_bytes=RECIPE_SEARCH_RESPONSE_BYTES,
         )
 
+    def get_proof_request_recipe_window(
+        self, *, request_id: str, claim_id: str, output_language: str,
+    ) -> dict[str, Any]:
+        # No query vector: the API ranks its own frozen statement lexically.
+        return self._request(
+            "POST", f"/v1/internal/proof-requests/{_canonical_claim_id(request_id)}/recipe-window",
+            {"claim_id": _canonical_claim_id(claim_id), "output_language": output_language},
+            headers={"X-PALS-Worker-Secret": self.worker_secret},
+            max_response_bytes=RECIPE_SEARCH_RESPONSE_BYTES,
+        )
+
     def settle_proof_request(
         self, *, request_id: str, payload: dict[str, Any]
     ) -> dict[str, Any]:

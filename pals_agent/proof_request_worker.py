@@ -217,10 +217,16 @@ class ProofRequestProcessor:
         if claim.get("lean_flow") and callable(batch_method):
             def load_batch() -> dict[str, Any]:
                 try:
-                    return cast(dict[str, Any], batch_method(
-                        request_id=request_id, claim_id=claim_id,
-                        output_language=request["output_language"],
-                    ))
+                    query = {
+                        "request_id": request_id, "claim_id": claim_id,
+                        "output_language": request["output_language"],
+                    }
+                    batch = cast(dict[str, Any], batch_method(**query))
+                    # A catalog too large for one snapshot: take the API-ranked window.
+                    if batch.get("complete") is False:
+                        api = cast(Any, self.api)  # optional, like recipe_batch above
+                        return cast(dict[str, Any], api.get_proof_request_recipe_window(**query))
+                    return batch
                 except PalsApiError as error:
                     raise ProofReuseError("proof_reuse_recipe_unavailable") from error
             recipe_options["recipe_batch"] = load_batch

@@ -21,6 +21,17 @@ CONVENTION_IDS = tuple(MEANINGS)
 SCHEMA_VERSION = "pals.recipe-dual-scope-review.v2"
 BATCH_SCHEMA = "pals.recipe-catalog-batch.v1"
 CONTENT_SCHEMA = "pals.recipe-catalog-batch-content.v1"
+# Above the complete-batch bound the API ranks the claimed statement and returns at most five.
+WINDOW_SCHEMA = "pals.recipe-catalog-window.v1"
+WINDOW_CONTENT_SCHEMA = "pals.recipe-catalog-window-content.v1"
+WINDOW_SIZE = 5
+MAX_CATALOG_ENTRIES = 4096
+WINDOW_PROFILES = frozenset(
+    {
+        "pals.recipe-retrieval.char-ngram-bm25.v1",
+        "pals.recipe-retrieval.embedding-cosine.v1",
+    }
+)
 DIMENSIONS = ("objects", "domain", "assumptions", "quantifiers", "conclusion", "method")
 BATCH_FIELDS = {
     "schema_version",
@@ -36,6 +47,11 @@ BATCH_FIELDS = {
     "total_count",
     "recipes",
     "batch_sha256",
+}
+WINDOW_FIELDS = (BATCH_FIELDS - {"truncated", "total_count"}) | {
+    "catalog_count",
+    "catalog_sha256",
+    "retrieval_profile",
 }
 CANDIDATE_FIELDS = {
     "recipe_id",
@@ -432,6 +448,29 @@ def validate_batch(request: dict[str, Any], batch: dict[str, Any]) -> list[dict[
     )
     rows = batch["recipes"]
     need(isinstance(rows, list) and len(rows) == batch["total_count"], "batch_count_changed")
+    _need_claim_binding(request, batch)
+    seen = _need_candidates(batch, rows)
+    need(
+        seen == sorted(set(seen)) and len({(r[0], r[1]) for r in seen}) == len(seen),
+        "batch_order_or_duplicate_invalid",
+    )
+    need(batch["batch_sha256"] == digest(_content(batch)), "batch_digest_changed")
+    return cast(list[dict[str, Any]], rows)
+
+
+def _content(batch: dict[str, Any]) -> dict[str, Any]:
+    """The exact API-digested content of a complete batch or a retrieved window."""
+    window = batch.get("schema_version") == WINDOW_SCHEMA
+    keys = ["output_language", "toolchain_sha256", "recipes"]
+    if window:
+        keys += ["catalog_count", "catalog_sha256", "retrieval_profile"]
+    return {
+        "schema_version": WINDOW_CONTENT_SCHEMA if window else CONTENT_SCHEMA,
+        **{key: batch[key] for key in keys},
+    }
+
+
+def _need_claim_binding(request: dict[str, Any], batch: dict[str, Any]) -> None:
     need(
         len(json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode())
         <= MAX_BATCH_BYTES,
@@ -473,6 +512,9 @@ def validate_batch(request: dict[str, Any], batch: dict[str, Any]) -> list[dict[
         "batch_context_mismatch",
     )
     need(sha(batch["toolchain_sha256"]), "batch_toolchain_invalid")
+
+
+def _need_candidates(batch: dict[str, Any], rows: list[Any]) -> list[tuple[str, int, str]]:
     seen = []
     for row in rows:
         need(isinstance(row, dict) and set(row) == CANDIDATE_FIELDS, "candidate_shape_invalid")
@@ -520,27 +562,52 @@ def validate_batch(request: dict[str, Any], batch: dict[str, Any]) -> list[dict[
             "candidate_source_or_answer_changed",
         )
         seen.append((row["recipe_id"], row["recipe_revision"], row["entry_sha256"]))
+    return seen
+
+
+def validate_window(request: dict[str, Any], window: dict[str, Any]) -> list[dict[str, Any]]:
+    """A whole retrieved window in API rank order; never a prefix or a locally cut list."""
+    need(isinstance(window, dict) and set(window) == WINDOW_FIELDS, "window_shape_invalid")
     need(
-        seen == sorted(set(seen)) and len({(r[0], r[1]) for r in seen}) == len(seen),
-        "batch_order_or_duplicate_invalid",
+        window["schema_version"] == WINDOW_SCHEMA
+        and window["complete"] is True
+        and window["reason"] is None,
+        "complete_window_required",
     )
-    core = {
-        "schema_version": CONTENT_SCHEMA,
-        **{k: batch[k] for k in ("output_language", "toolchain_sha256", "recipes")},
-    }
-    need(batch["batch_sha256"] == digest(core), "batch_digest_changed")
+    count = window["catalog_count"]
+    need(type(count) is int and 0 <= count <= MAX_CATALOG_ENTRIES, "window_count_invalid")
+    rows = window["recipes"]
+    need(
+        isinstance(rows, list) and min(1, count) <= len(rows) <= min(WINDOW_SIZE, count),
+        "window_size_invalid",
+    )
+    need(
+        sha(window["catalog_sha256"])
+        and (count == 0 or window["retrieval_profile"] in WINDOW_PROFILES),
+        "window_catalog_invalid",
+    )
+    _need_claim_binding(request, window)
+    seen = _need_candidates(window, rows)
+    need(
+        len({(r[0], r[1]) for r in seen}) == len(seen)
+        and len({r[2] for r in seen}) == len(seen),
+        "window_duplicate_invalid",
+    )
+    need(window["batch_sha256"] == digest(_content(window)), "window_digest_changed")
     return cast(list[dict[str, Any]], rows)
+
+
+def validate_authority(request: dict[str, Any], batch: dict[str, Any]) -> list[dict[str, Any]]:
+    if isinstance(batch, dict) and batch.get("schema_version") == WINDOW_SCHEMA:
+        return validate_window(request, batch)
+    return validate_batch(request, batch)
 
 
 def subset_rows(batch: dict[str, Any], retrieved_entry_sha256s: object) -> list[dict[str, Any]]:
     """Retain full catalog authority while selecting a bounded model window."""
     rows = batch["recipes"]
     need(isinstance(rows, list) and 1 <= len(rows) <= 32, "bounded_schema_catalog_required")
-    core = {
-        "schema_version": CONTENT_SCHEMA,
-        **{k: batch[k] for k in ("output_language", "toolchain_sha256", "recipes")},
-    }
-    need(batch["batch_sha256"] == digest(core), "schema_catalog_digest_changed")
+    need(batch["batch_sha256"] == digest(_content(batch)), "schema_catalog_digest_changed")
     need(
         isinstance(retrieved_entry_sha256s, (list, tuple))
         and 1 <= len(retrieved_entry_sha256s) <= min(5, len(rows)),
@@ -570,7 +637,7 @@ def prompts(
     review_session: str,
     retrieved_entry_sha256s: object,
 ) -> dict[str, str]:
-    rows = validate_batch(request, batch)
+    rows = validate_authority(request, batch)
     selected = subset_rows(batch, retrieved_entry_sha256s)
     need(
         uuid(assessment_session) and uuid(review_session) and assessment_session != review_session,
@@ -589,10 +656,13 @@ def prompts(
         projected["target_sha256"] = hashlib.sha256(row["target_source"].encode()).hexdigest()
         need(set(projected) == MODEL_CANDIDATE_FIELDS, "model_catalog_projection_changed")
         candidates.append(projected)
-    all_shown = len(selected) == len(rows)
+    # len(rows) is the whole catalog only for a complete batch.
+    window = batch["schema_version"] == WINDOW_SCHEMA
+    catalog_count = batch["catalog_count"] if window else len(rows)
+    all_shown = len(selected) == catalog_count
     catalog = {
         "catalog_batch_sha256": batch["batch_sha256"],
-        "catalog_candidate_count": len(rows),
+        "catalog_candidate_count": catalog_count,
         "shown_candidate_count": len(selected),
         "candidate_scope": "full_catalog_shown"
         if all_shown
@@ -819,6 +889,8 @@ def fresh_plain_request(request: dict[str, Any]) -> bool:
 
 def read_batch(request: dict[str, Any], claim_id: str, batch: Any) -> list[dict[str, Any]] | None:
     """Intact complete entries or an explicit unusable overflow; never an untrusted prefix."""
+    if isinstance(batch, dict) and batch.get("schema_version") == WINDOW_SCHEMA:
+        return _read_window(request, claim_id, batch)
     need(isinstance(batch, dict) and set(batch) == BATCH_FIELDS, "batch_shape_invalid")
     need(uuid(claim_id) and batch["claim_id"] == claim_id, "batch_claim_mismatch")
     if batch["complete"] is False:
@@ -850,4 +922,33 @@ def read_batch(request: dict[str, Any], claim_id: str, batch: Any) -> list[dict[
         )
         return None
     rows = validate_batch(request, batch)
+    return rows if rows else None
+
+
+def _read_window(
+    request: dict[str, Any], claim_id: str, window: dict[str, Any]
+) -> list[dict[str, Any]] | None:
+    need(set(window) == WINDOW_FIELDS, "window_shape_invalid")
+    need(uuid(claim_id) and window["claim_id"] == claim_id, "batch_claim_mismatch")
+    if window["complete"] is False:
+        need(
+            window["request_id"] == request["id"]
+            and type(window["request_revision"]) is int
+            and window["request_revision"] == request["revision"]
+            and window["request_context_sha256"]
+            == digest(
+                {key: request[key] for key in ("statement", "context_turns", "output_language")}
+            )
+            and window["output_language"] == request["output_language"]
+            and sha(window["toolchain_sha256"]),
+            "batch_context_mismatch",
+        )
+        need(
+            window["reason"] in {"catalog_limit", "byte_limit"}
+            and window["recipes"] == []
+            and window["batch_sha256"] is None,
+            "window_refusal_invalid",
+        )
+        return None
+    rows = validate_window(request, window)
     return rows if rows else None
