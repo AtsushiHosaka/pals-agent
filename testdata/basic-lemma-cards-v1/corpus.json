@@ -1,0 +1,410 @@
+{
+  "schema_version": "pals.mathematical-breadth-corpus.v1",
+  "version": "1.0.0",
+  "toolchain": {
+    "lean_toolchain": "leanprover/lean4:v4.32.0-rc1",
+    "mathlib_revision": "8b62164d808cd0f23b7d8cc28190a6c1a1bb483a"
+  },
+  "cases": [
+    {
+      "id": "textbook.school_sequences.sum_odd_numbers",
+      "family_id": "sequences",
+      "source_path": "proofs/sum_odd_numbers.lean",
+      "theorem_name": "basic_sum_odd_numbers",
+      "statement": "$0$以上の整数$n$について、最初の$n$個の奇数の和が$1+3+5+\\cdots+(2n-1)=n^2$となることを証明せよ。",
+      "question": "$0$以上の整数$n$について、最初の$n$個の奇数の和が$1+3+5+\\cdots+(2n-1)=n^2$となることを証明せよ。",
+      "answer": "$n$を$0$以上の整数とする。示す式は$\\sum_{k=1}^{n}(2k-1)=n^2$である。$n$についての帰納法で示す。\n\n$n=0$のとき、左辺は項がないので$0$、右辺も$0^2=0$である。\n\nある$n$で成り立つと仮定する。$n+1$番目の奇数は$2(n+1)-1=2n+1$なので、\n$\\sum_{k=1}^{n+1}(2k-1)=n^2+(2n+1)=(n+1)^2$\nとなり、$n+1$でも成り立つ。\n\nしたがって、すべての$0$以上の整数$n$について、最初の$n$個の奇数の和は$n^2$である。",
+      "assumptions": [
+        "$n$は$0$以上の整数。$n=0$のときの和は$0$とする。"
+      ],
+      "quantifiers": [
+        "任意の$0$以上の整数$n$"
+      ],
+      "proof_outline": [
+        "induction: For n = 0 both sides vanish.",
+        "derive: Add the next odd number 2n + 1 to n^2.",
+        "conclude: The sum becomes (n+1)^2."
+      ],
+      "hard_negative": {
+        "statement": "最初の$n$個の偶数の和$2+4+\\cdots+2n$は$n^2$である。",
+        "counterexample": "$n=1$のとき左辺は$2$、右辺は$1$である。偶数の和は$n(n+1)$になる。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "new card"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.school_sequences.sum_natural_numbers",
+      "family_id": "sequences",
+      "source_path": "proofs/sum_natural_numbers.lean",
+      "theorem_name": "basic_sum_natural_numbers",
+      "statement": "$0$以上の整数$n$について、$\\sum_{k=1}^{n}k=\\dfrac{n(n+1)}{2}$($1$から$n$までの自然数の和)を証明せよ。",
+      "question": "$0$以上の整数$n$について、$\\sum_{k=1}^{n}k=\\dfrac{n(n+1)}{2}$($1$から$n$までの自然数の和)を証明せよ。",
+      "answer": "$n$を$0$以上の整数とする。$n$についての帰納法で示す。$n=0$のとき両辺は$0$である。ある$n$で成り立つと仮定すると、\n$\\sum_{k=1}^{n+1}k=\\dfrac{n(n+1)}{2}+(n+1)=\\dfrac{(n+1)(n+2)}{2}$\nとなり、$n+1$でも成り立つ。",
+      "assumptions": [
+        "$n$は$0$以上の整数"
+      ],
+      "quantifiers": [
+        "任意の$0$以上の整数$n$"
+      ],
+      "proof_outline": [
+        "induction: For n = 0 both sides vanish.",
+        "derive: Add n + 1 to the formula for n and factor out n + 1.",
+        "conclude: The formula holds for n + 1."
+      ],
+      "hard_negative": {
+        "statement": "$\\sum_{k=1}^{n}k=\\dfrac{n(n-1)}{2}$である。",
+        "counterexample": "$n=1$のとき左辺は$1$、右辺は$0$である。この式は$\\sum_{k=1}^{n-1}k$の値を与える。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "pals-agent PR #27 (80ccfad) testdata/textbook-catalog-v1; statement, answer and proof reused"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.school_sequences.sum_squares_formula",
+      "family_id": "sequences",
+      "source_path": "proofs/sum_squares_formula.lean",
+      "theorem_name": "basic_sum_squares_formula",
+      "statement": "$0$以上の整数$n$について、$\\sum_{k=1}^{n}k^2=\\dfrac{n(n+1)(2n+1)}{6}$(平方数の和)を証明せよ。",
+      "question": "$0$以上の整数$n$について、$\\sum_{k=1}^{n}k^2=\\dfrac{n(n+1)(2n+1)}{6}$(平方数の和)を証明せよ。",
+      "answer": "$n$を$0$以上の整数とする。$n$についての帰納法で示す。$n=0$のとき両辺は$0$である。ある$n$で成り立つと仮定すると、\n$\\sum_{k=1}^{n+1}k^2=\\dfrac{n(n+1)(2n+1)}{6}+(n+1)^2=\\dfrac{(n+1)\\{n(2n+1)+6(n+1)\\}}{6}=\\dfrac{(n+1)(n+2)(2n+3)}{6}$\nである。最後の等号は$2n^2+7n+6=(n+2)(2n+3)$による。よって$n+1$でも成り立つ。",
+      "assumptions": [
+        "$n$は$0$以上の整数"
+      ],
+      "quantifiers": [
+        "任意の$0$以上の整数$n$"
+      ],
+      "proof_outline": [
+        "induction: For n = 0 both sides vanish.",
+        "derive: Add (n+1)^2 and factor out n + 1.",
+        "derive: Factor 2n^2 + 7n + 6 as (n+2)(2n+3).",
+        "conclude: The formula holds for n + 1."
+      ],
+      "hard_negative": {
+        "statement": "$\\sum_{k=1}^{n}k^2=\\left(\\sum_{k=1}^{n}k\\right)^2$である。",
+        "counterexample": "$n=2$のとき左辺は$5$、右辺は$9$である。この形の等式が成り立つのは立方の和と自然数の和の関係である。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "pals-agent PR #27 (80ccfad) testdata/textbook-catalog-v1; statement, answer and proof reused"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.school_sequences.sum_cubes_nicomachus",
+      "family_id": "sequences",
+      "source_path": "proofs/sum_cubes_nicomachus.lean",
+      "theorem_name": "basic_sum_cubes_nicomachus",
+      "statement": "$0$以上の整数$n$について、$\\sum_{k=1}^{n}k^3=\\left\\{\\dfrac{n(n+1)}{2}\\right\\}^2$(立方数の和)を証明せよ。",
+      "question": "$0$以上の整数$n$について、$\\sum_{k=1}^{n}k^3=\\left\\{\\dfrac{n(n+1)}{2}\\right\\}^2$(立方数の和)を証明せよ。",
+      "answer": "$n$を$0$以上の整数とする。$n$についての帰納法で示す。$n=0$のとき両辺は$0$である。ある$n$で成り立つと仮定すると、\n$\\sum_{k=1}^{n+1}k^3=\\dfrac{n^2(n+1)^2}{4}+(n+1)^3=\\dfrac{(n+1)^2\\{n^2+4(n+1)\\}}{4}=\\dfrac{(n+1)^2(n+2)^2}{4}$\nとなり、$n+1$でも成り立つ。",
+      "assumptions": [
+        "$n$は$0$以上の整数"
+      ],
+      "quantifiers": [
+        "任意の$0$以上の整数$n$"
+      ],
+      "proof_outline": [
+        "induction: For n = 0 both sides vanish.",
+        "derive: Add (n+1)^3 and factor out (n+1)^2.",
+        "derive: Recognize n^2 + 4n + 4 as (n+2)^2.",
+        "conclude: The formula holds for n + 1."
+      ],
+      "hard_negative": {
+        "statement": "$\\sum_{k=1}^{n}k^3=\\dfrac{n^2(n+1)^2}{2}$である。",
+        "counterexample": "$n=1$のとき左辺は$1$、右辺は$2$である。二乗するので分母は$4$になる。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "pals-agent PR #27 (80ccfad) testdata/textbook-catalog-v1; statement, answer and proof reused"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.school_sequences.geom_sum_ne_one",
+      "family_id": "sequences",
+      "source_path": "proofs/geom_sum_ne_one.lean",
+      "theorem_name": "basic_geom_sum_ne_one",
+      "statement": "実数$a,r$が$r\\neq 1$を満たすとする。自然数$n$について、等比数列の和の公式$\\sum_{k=1}^{n}ar^{k-1}=\\dfrac{a(r^n-1)}{r-1}$を証明せよ。",
+      "question": "実数$a,r$が$r\\neq 1$を満たすとする。自然数$n$について、等比数列の和の公式$\\sum_{k=1}^{n}ar^{k-1}=\\dfrac{a(r^n-1)}{r-1}$を証明せよ。",
+      "answer": "$a,r$を実数とし$r\\neq 1$、$n$を自然数とする。$S=\\sum_{k=1}^{n}ar^{k-1}$とおく。$rS=\\sum_{k=1}^{n}ar^{k}$であるから、両者の差をとると途中の項が消えて、$rS-S=ar^n-a$となる。$r-1\\neq 0$で割れば$S=\\dfrac{a(r^n-1)}{r-1}$である。",
+      "assumptions": [
+        "$a,r$は実数で$r\\neq 1$",
+        "$n$は自然数"
+      ],
+      "quantifiers": [
+        "$r\\neq 1$をみたす任意の実数$a,r$",
+        "任意の自然数$n$"
+      ],
+      "proof_outline": [
+        "setup: Let S be the sum and compute r·S.",
+        "derive: The difference r·S - S telescopes to a·r^n - a.",
+        "conclude: Divide by r - 1, which is nonzero."
+      ],
+      "hard_negative": {
+        "statement": "公比$r=1$のときも和は$\\dfrac{a(r^n-1)}{r-1}$で与えられる。",
+        "counterexample": "$r=1$では分母が$0$となり式が意味をもたない。このときの和は$na$である。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "pals-agent PR #27 (80ccfad) testdata/textbook-catalog-v1; statement, answer and proof reused"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.fourier_convex_numeric.bernoulli_natural_power",
+      "family_id": "inequalities",
+      "source_path": "proofs/bernoulli_natural_power.lean",
+      "theorem_name": "basic_bernoulli_natural_power",
+      "statement": "実数$x\\geq -1$と自然数$n$について、ベルヌーイの不等式$1+nx\\leq(1+x)^n$を証明せよ。",
+      "question": "実数$x\\geq -1$と自然数$n$について、ベルヌーイの不等式$1+nx\\leq(1+x)^n$を証明せよ。",
+      "answer": "$x\\geq -1$を実数とし、$n$についての帰納法で示す。$n=0$では両辺とも$1$である。$n$で成り立つとする。$1+x\\geq 0$なので、$(1+x)^{n+1}=(1+x)^n(1+x)\\geq(1+nx)(1+x)=1+(n+1)x+nx^2$となる。$nx^2\\geq 0$より$1+(n+1)x\\leq(1+x)^{n+1}$を得る。",
+      "assumptions": [
+        "$x\\geq -1$",
+        "$n\\in\\mathbb{N}$"
+      ],
+      "quantifiers": [
+        "任意の$x\\in\\mathbb{R}$",
+        "任意の$n\\in\\mathbb{N}$"
+      ],
+      "proof_outline": [
+        "induction: The case n = 0 reads 1 ≤ 1.",
+        "derive: Multiply the induction hypothesis by 1+x ≥ 0 to get (1+x)^(n+1) ≥ 1 + (n+1)x + n x^2.",
+        "conclude: Drop the nonnegative term n x^2."
+      ],
+      "hard_negative": {
+        "statement": "任意の実数xと自然数nについて1+nx≤(1+x)^nが成り立つ。",
+        "counterexample": "x=-4, n=3では左辺は-11, 右辺は-27であり成り立たない。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "pals-agent PR #27 (80ccfad) testdata/textbook-catalog-v1; Lean proof replaced so that it does not cite the result"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.number_theory.sqrt_two_irrational",
+      "family_id": "number-theory",
+      "source_path": "proofs/sqrt_two_irrational.lean",
+      "theorem_name": "basic_sqrt_two_irrational",
+      "statement": "$\\sqrt{2}$が無理数であることを証明せよ。",
+      "question": "$\\sqrt{2}$が無理数であることを証明せよ。",
+      "answer": "背理法で示す。$\\sqrt{2}$が有理数であると仮定する。有理数は約分できるので、$\\sqrt{2}=\\dfrac{p}{q}$($p$は整数、$q$は正の整数、$p$と$q$は$1$以外の正の公約数をもたない)と表せる。\n\n両辺を$2$乗して分母を払うと$p^2=2q^2$である。右辺は偶数なので$p^2$は偶数である。奇数の$2$乗は$(2k+1)^2=2(2k^2+2k)+1$で奇数だから、$p$は偶数である。\n\nそこで$p=2a$($a$は整数)とおくと$4a^2=2q^2$、すなわち$q^2=2a^2$となる。同じ理由で$q$も偶数である。\n\nすると$p$と$q$はともに$2$で割り切れ、$p$と$q$が$1$以外の正の公約数をもたないことに反する。したがって$\\sqrt{2}$は無理数である。",
+      "assumptions": [
+        "$\\sqrt{2}$は$2$乗すると$2$になる$0$以上の実数。"
+      ],
+      "quantifiers": [],
+      "proof_outline": [
+        "contradiction: Assume sqrt 2 = p/q in lowest terms.",
+        "derive: p^2 = 2 q^2 forces p to be even.",
+        "derive: Substituting p = 2a forces q to be even.",
+        "conclude: This contradicts lowest terms, so sqrt 2 is irrational."
+      ],
+      "hard_negative": {
+        "statement": "任意の自然数$n$について$\\sqrt{n}$は無理数である。",
+        "counterexample": "$n=4$では$\\sqrt{4}=2$は有理数である。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "new card"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.number_theory.infinite_primes",
+      "family_id": "number-theory",
+      "source_path": "proofs/infinite_primes.lean",
+      "theorem_name": "basic_infinite_primes",
+      "statement": "素数が無限に存在することを証明せよ。すなわち、任意の自然数$n$に対して$n$より大きい素数が存在することを示せ。",
+      "question": "素数が無限に存在することを証明せよ。すなわち、任意の自然数$n$に対して$n$より大きい素数が存在することを示せ。",
+      "answer": "$n$を自然数とする。$n!+1$は$2$以上なので、素因数$p$を持つ。$p\\leq n$とすると$p$は$n!$を割り切るので、差の$1$も割り切ることになり矛盾する。したがって$p>n$である。",
+      "assumptions": [
+        "$n$は自然数"
+      ],
+      "quantifiers": [
+        "任意の自然数$n$",
+        "ある素数$p$"
+      ],
+      "proof_outline": [
+        "construct: Let p be a prime divisor of n! + 1.",
+        "contradiction: If p ≤ n then p divides n!, hence p divides 1.",
+        "conclude: So p > n."
+      ],
+      "hard_negative": {
+        "statement": "最初のk個の素数の積に1を足した数は常に素数である。",
+        "counterexample": "2·3·5·7·11·13+1=30031=59·509は素数でない。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "pals-agent PR #27 (80ccfad) testdata/textbook-catalog-v1; Lean proof replaced so that it does not cite the result"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.real_analysis.const_div_nat_tendsto_zero",
+      "family_id": "real-analysis",
+      "source_path": "proofs/const_div_nat_tendsto_zero.lean",
+      "theorem_name": "basic_const_div_nat_tendsto_zero",
+      "statement": "定数$c$を実数とする。$n\\to\\infty$のとき$\\dfrac{c}{n}\\to 0$となることを$\\varepsilon$-$N$論法で証明せよ($c=1$の場合が$\\dfrac{1}{n}\\to 0$である)。",
+      "question": "定数$c$を実数とする。$n\\to\\infty$のとき$\\dfrac{c}{n}\\to 0$となることを$\\varepsilon$-$N$論法で証明せよ($c=1$の場合が$\\dfrac{1}{n}\\to 0$である)。",
+      "answer": "示すことは、任意の$\\varepsilon>0$に対してある自然数$N$があり、$n\\geq N$を満たすすべての$n$で$\\left|\\dfrac{c}{n}-0\\right|<\\varepsilon$となることである。\n\n$\\varepsilon>0$をとる。アルキメデスの性質より、$N>\\dfrac{|c|}{\\varepsilon}$を満たす自然数$N$がある。\n\n$n\\geq N$とすると$n\\geq N>\\dfrac{|c|}{\\varepsilon}\\geq 0$なので$n>0$である。また$n>\\dfrac{|c|}{\\varepsilon}$の両辺に$\\varepsilon>0$を掛けると$|c|<\\varepsilon n$となる。両辺を$n>0$で割ると\n$\\left|\\dfrac{c}{n}-0\\right|=\\dfrac{|c|}{n}<\\varepsilon$\nである。したがって$\\dfrac{c}{n}\\to 0$である。$c=1$とすれば$\\dfrac{1}{n}\\to 0$を得る。",
+      "assumptions": [
+        "$c$は$n$によらない実数の定数。",
+        "$n$は自然数で、極限は$n\\to\\infty$。"
+      ],
+      "quantifiers": [
+        "任意の実数$c$"
+      ],
+      "proof_outline": [
+        "setup: Fix epsilon greater than zero.",
+        "construct: Choose a natural number N greater than |c| / epsilon by the Archimedean property.",
+        "bound: For n at least N we have |c / n| = |c| / n less than epsilon.",
+        "conclude: c / n converges to 0; c = 1 gives 1 / n."
+      ],
+      "hard_negative": {
+        "statement": "すべての実数列$(c_n)$について$\\dfrac{c_n}{n}\\to 0$である。",
+        "counterexample": "$c_n=n$では$\\dfrac{c_n}{n}=1$で$0$に収束しない。分子は定数である必要がある。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "new card"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    },
+    {
+      "id": "textbook.fourier_convex_numeric.amgm_two_variables",
+      "family_id": "inequalities",
+      "source_path": "proofs/amgm_two_variables.lean",
+      "theorem_name": "basic_amgm_two_variables",
+      "statement": "$a\\geq 0$、$b\\geq 0$のとき、$2$変数の相加平均と相乗平均の不等式$\\sqrt{ab}\\leq\\dfrac{a+b}{2}$を証明せよ。",
+      "question": "$a\\geq 0$、$b\\geq 0$のとき、$2$変数の相加平均と相乗平均の不等式$\\sqrt{ab}\\leq\\dfrac{a+b}{2}$を証明せよ。",
+      "answer": "$a,b$を非負実数とする。$\\left(\\frac{a+b}{2}\\right)^2-ab=\\frac{(a-b)^2}{4}\\geq 0$なので、$ab\\leq\\left(\\frac{a+b}{2}\\right)^2$である。$\\frac{a+b}{2}\\geq 0$なので、平方根を取ると$\\sqrt{ab}\\leq\\frac{a+b}{2}$を得る。",
+      "assumptions": [
+        "$a\\geq 0$",
+        "$b\\geq 0$"
+      ],
+      "quantifiers": [
+        "任意の$a,b\\in\\mathbb{R}$"
+      ],
+      "proof_outline": [
+        "setup: Note that (a+b)/2 is nonnegative.",
+        "derive: Expand ((a+b)/2)^2 - ab = (a-b)^2/4 ≥ 0.",
+        "conclude: Taking square roots gives sqrt(ab) ≤ (a+b)/2."
+      ],
+      "hard_negative": {
+        "statement": "3つの非負実数$a,b,c$についても$\\sqrt{abc}\\leq\\frac{a+b+c}{3}$が成り立つ。",
+        "counterexample": "指数は項数$n$に応じて$1/n$でなければならず、2変数版の形をそのまま3変数に流用できない。$a=b=c=4$では左辺$\\sqrt{64}=8$、右辺$4$で偽である。3個以上の場合は有限族版を使う。"
+      },
+      "provenance": {
+        "kind": "original_synthetic_problem_and_proof",
+        "license": "Apache-2.0",
+        "source": "pals-agent PR #27 (80ccfad) testdata/textbook-catalog-v1; statement, answer and proof reused"
+      },
+      "lifecycle": {
+        "authored": true,
+        "independently_reviewed": false,
+        "admitted": false,
+        "retrievable": false,
+        "runtime_verified": false,
+        "deployed": false
+      },
+      "status": "authored_awaiting_execution",
+      "polarity": "positive"
+    }
+  ],
+  "scope": "Offline authoring batch of general-form first-year Recipe cards; not reviewed, admitted or published."
+}
