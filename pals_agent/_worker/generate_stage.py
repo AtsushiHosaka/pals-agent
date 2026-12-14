@@ -6,17 +6,23 @@ former ``on_status`` closure and its two ``latest_*`` variables are ``_Generatio
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any
 
 from pals_agent import t2_lane
-from pals_agent._worker.constants import _OPENMATH_ROLE_MODEL, VisibilityExtender
+from pals_agent._worker.constants import (
+    _OPENMATH_ROLE_MODEL,
+    _PROGRESS_WRITE_RETRY_DELAYS_SECONDS,
+    VisibilityExtender,
+)
 from pals_agent._worker.fetch_stage import _GenerationInputs
 from pals_agent._worker.ports import _AcquisitionResult
 from pals_agent._worker.review_evidence import _localized_failure_diagnostic
 from pals_agent._worker.review_stage import _ReviewStageMixin
 from pals_agent._worker.status import _proof_status_context, _status_diagnostics
+from pals_agent.api_client import PalsApiError, ProofJobNotFoundError
 from pals_agent.artifacts import ArtifactPersistenceError
 from pals_agent.lean_target import extract_single_target_declaration
 from pals_agent.models import Diagnostic, ProofJobState
@@ -28,6 +34,7 @@ from pals_agent.runtime_latency import latency_stage
 from pals_agent.usage import usage_scope
 
 _GENERATION_STAGES = ("retrieving_context", "drafting", "sketching", "proving", "compiling")
+_logger = logging.getLogger(__name__)
 
 
 class _GenerationProgress:
@@ -77,7 +84,7 @@ class _GenerationProgress:
             target_declaration = extract_single_target_declaration(lean_code)
             if target_declaration is not None:
                 api_context["target_declaration"] = target_declaration.as_dict()
-        self.worker.api_client.update_proof_job(
+        self._write_progress(
             proof_job_id=self.proof_job_id,
             claim_id=self.claim_id,
             state=status,
@@ -91,6 +98,36 @@ class _GenerationProgress:
             proof_job_id=self.proof_job_id, claim_id=self.claim_id, status=status,
             raw=status_context, lean_code=lean_code, language=self.language,
         )
+
+    def _write_progress(self, **update: Any) -> None:
+        """One status write, retried a bounded number of times on a transient failure.
+
+        A transport failure (no status) or 5xx is retried; a refusal (4xx) is not. When the tries
+        are used up the error propagates and the delivery keeps its receipt, as before.
+        """
+        delays = (*_PROGRESS_WRITE_RETRY_DELAYS_SECONDS, None)
+        for attempt, delay in enumerate(delays, start=1):
+            try:
+                self.worker.api_client.update_proof_job(**update)
+            except ProofJobNotFoundError:
+                raise
+            except PalsApiError as exc:
+                if exc.status_code is not None and exc.status_code < 500:
+                    raise
+                if delay is None:
+                    _logger.warning(
+                        "worker_progress_write_retry outcome=exhausted attempts=%d state=%s",
+                        attempt, update["state"],
+                    )
+                    raise
+                time.sleep(delay)
+            else:
+                if attempt > 1:
+                    _logger.warning(
+                        "worker_progress_write_retry outcome=recovered attempts=%d state=%s",
+                        attempt, update["state"],
+                    )
+                return
 
 
 @dataclass(frozen=True, slots=True)

@@ -122,6 +122,10 @@ _NO_PROGRESS_TERMINALIZE_RECEIVE_COUNT: Final = 3
 # every other failure are unchanged.
 _CLAIM_5XX_RETRY_VISIBILITY_SECONDS: Final = 30
 _CLAIM_5XX_RETRY_MAX_RECEIVE_COUNT: Final = 5
+# Waits before the second and third try of a progress write (pals-agent#140). One write failing
+# must not throw away the generation already paid for. Re-sending is safe: the API accepts the
+# same state again from the claim holder, and answers a repeated terminal write as terminal.
+_PROGRESS_WRITE_RETRY_DELAYS_SECONDS: Final = (0.5, 1.0)
 _NO_PROGRESS_TERMINALIZABLE_STATES: Final = frozenset(
     {
         "queued",
