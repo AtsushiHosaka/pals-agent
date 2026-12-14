@@ -24,6 +24,7 @@ from pals_agent.recipe_local_retrieval import rank
 from pals_agent.recipe_semantic_contract import (
     MAX_OUTPUT_TOKENS,
     SCHEMA,
+    WINDOW_SCHEMA,
     applied_conventions,
     consensus,
     fresh_plain_request,
@@ -80,7 +81,12 @@ def attempt(
     sessions = {key: str(uuid4()) for key in _ROLES}
     try:
         with latency_stage("recipe_rank"):
-            retrieved_entry_sha256s = rank(rows, request["statement"])
+            # A window arrives already ranked and bounded by the API.
+            retrieved_entry_sha256s = (
+                tuple(row["entry_sha256"] for row in rows)
+                if batch["schema_version"] == WINDOW_SCHEMA
+                else rank(rows, request["statement"])
+            )
         with latency_stage("recipe_prompt_build"):
             inputs = prompts(
                 request,
