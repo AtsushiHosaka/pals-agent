@@ -110,6 +110,19 @@ def _provider_failures(metadata: dict[str, Any]) -> list[str]:
     ]
 
 
+@pytest.mark.parametrize("details", [{}, {"reason": "max_output_tokens"}])
+@pytest.mark.parametrize("text", ["", _LEAN])
+def test_incomplete_details_on_a_completed_response_ends_the_job(
+    details: dict[str, Any], text: str
+) -> None:
+    answer = {"status": "completed", "incomplete_details": details, "output_text": text}
+    with pytest.raises(OpenAIError) as caught:
+        _client(ScriptedTransport(answer)).generate(model=_MODEL, prompt="prove")
+
+    assert caught.value.private_diagnostics["stage"] == "response_status"
+    assert caught.value.failure_kind == "incomplete"
+
+
 @pytest.mark.parametrize(
     "answer,label",
     [

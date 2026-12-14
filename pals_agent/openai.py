@@ -256,6 +256,15 @@ class OpenAIResponsesClient:
 
         if meter is None:
             report_usage(call_id, model, body.get("usage"), provider_request_id=body.get("id"))
+        # "completed" with incomplete_details is inconsistent; stop before reading the text so an
+        # empty body is classified the same way. Other statuses are classified below.
+        if body.get("status", "completed") == "completed" and (
+            body.get("incomplete_details") is not None
+        ):
+            raise OpenAIError(
+                "OpenAI response did not complete",
+                private_diagnostics=response_failure_diagnostics(body, "response_status"),
+            )
         generated = (
             _extract_structured_response_text(body)
             if response_schema is not None
@@ -270,7 +279,7 @@ class OpenAIResponsesClient:
             )
         # A cut-off or failed response is never a success, whatever text it carries. It fails
         # without a retry at a higher output limit: a second billed call is the caller's choice.
-        if body.get("status", "completed") != "completed" or body.get("incomplete_details"):
+        if body.get("status", "completed") != "completed":
             raise OpenAIError(
                 "OpenAI response did not complete",
                 private_diagnostics=response_failure_diagnostics(body, "response_status"),
