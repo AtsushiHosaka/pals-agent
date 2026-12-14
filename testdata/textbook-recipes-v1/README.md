@@ -1,0 +1,42 @@
+# Textbook Recipe candidates
+
+3,246 propositions from school mathematics to undergraduate year four, each with a Lean proof and a
+Japanese statement and answer. They come from the closed pals-agent#27 (head `80ccfad`), which was
+set aside while catalog expansion was paused. Expansion resumed on 2026-12-14.
+
+These are candidates. None has been independently reviewed under the signed procedure, admitted,
+indexed or published, so none of them is retrievable in any deployment.
+
+| File | Content |
+|---|---|
+| `cards/<domain>.jsonl` | One card per line: statement, assumptions, quantifiers, conclusion, answer, proof outline, hard negative, Lean `target` and `proof` |
+| `publication.py` | Writes `pals.recipe-authoring-manifest.v1` files for chosen ids, with the toolchain binding of `requested-math-seeds-v1` |
+| `verify.py` | Compiles the exact materialized sources with the pinned Lean and audits axioms |
+| `verified.json` | SHA-256 of each materialized source that passed `verify.py` |
+
+```sh
+PYTHONPATH=. python testdata/textbook-recipes-v1/verify.py \
+  --project lean-workspace --lean-binary ~/.elan/toolchains/leanprover--lean4---v4.32.0-rc1/bin/lean \
+  --jobs 8 --write-record
+```
+
+`verify.py` allows only `propext`, `Classical.choice` and `Quot.sound` and treats a warning as a
+failure. It puts several cards in one Lean process, each in its own `section`; admission still
+compiles every manifest alone.
+
+## Before publishing a card
+
+- `cites_library_result` is a text heuristic: the proof is essentially one call to an existing
+  Mathlib result. A card for beginners (`level` `middle`, `high` or `1`) must not rest on a theorem
+  the learner has not studied, so 307 such cards need an elementary proof first.
+- The answers were written and cross-checked by Claude sessions. They have not had the signed
+  independent review.
+- The published catalog shall not grow before the Terra second review is deployed, and needs the
+  LRC-027 false-reuse run (parent repository, `specs/lean-recipe-catalog`).
+
+## Left out of the import
+
+- Seven cards whose id already exists in `basic-lemma-cards-v1`, which holds the newer version.
+- 76 cards that compile but raise a linter warning (unused variables, overlapping instances,
+  deprecated names). Their ids are in `excluded-linter-warnings.txt`.
+- The Draft and OpenMath data of pals-agent#27. They need a vocabulary the verifier does not accept.
