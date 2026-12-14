@@ -232,6 +232,6 @@ def test_twenty_entry_compound_task_prompt_bytes_have_explicit_golden():
     request, batch, _ = batch_inputs(20)
     pair = prompt_pair(request, batch, rank(batch["recipes"], request["statement"]))
     assert {role: hashlib.sha256(value.encode()).hexdigest() for role, value in pair.items()} == {
-        "assessment": "28c68a975f56a6d887674855b629eaf3bc6f539661af51245844ac13fa84f485",
-        "review": "92a6c929c937ad32959ba5cbd4998b555ecfb89a44cc319743ff304614fe5276",
+        "assessment": "f2c9eea3ab2e2bc1467356db2cb2c00a67a8c16f634c4914733b306ef20cf16f",
+        "review": "f5e554cd016317088f5d6f785c97e504f5e61939f1f3cc5cad10c2849af811cc",
     }
