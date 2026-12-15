@@ -32,6 +32,7 @@ from pals_agent.token_meter import (
     TokenMeter,
     TokenMeterApi,
     TokenMeterError,
+    active_token_meter,
     token_meter_scope,
 )
 from pals_agent.usage import usage_is_acknowledged, usage_scope
@@ -117,6 +118,10 @@ class ProofRequestProcessor:
     api: ProofRequestApi
     runtime: ProofReuseRuntime | ChatAnswerRuntime
     token_accounting_enabled: bool = False
+    # Default OFF (PALS_METER_DEFERRED_ACCOUNTING_ENABLED / PALS_METER_COUNT_PREFETCH_ENABLED in the
+    # factory); see TokenMeter. Only the order in time changes.
+    deferred_accounting: bool = False
+    count_prefetch: bool = False
 
     def process(
         self, request_id: str, claim_id: str, extend_visibility: Callable[[int], None]
@@ -183,19 +188,29 @@ class ProofRequestProcessor:
                 "provider_request_id": item.get("provider_request_id"),
             }
             usage.append(record)
+
+            def write() -> None:
+                # The settlement repeats these IDs so temporary metering failures can be
+                # recovered without double charging. Already-incurred usage survives failures.
+                with suppress(PalsApiError):
+                    self.api.record_proof_request_usage(
+                        request_id=request_id,
+                        claim_id=claim_id,
+                        usage=record,
+                    )
+
+            meter = active_token_meter()
             if usage_is_acknowledged(item["call_id"]):
                 # The same worker-authenticated transaction already stored this
                 # exact call's usage and successful paid receipt. Keep local usage
                 # for settlement revalidation without a second HTTP transaction.
+                # A deferred call keeps the write for the case that acknowledgement is lost.
+                if meter is not None:
+                    meter.usage_write_fallback(item["call_id"], write)
                 return
-            # The settlement repeats these IDs so temporary metering failures can be
-            # recovered without double charging. Already-incurred usage survives failures.
-            with suppress(PalsApiError):
-                self.api.record_proof_request_usage(
-                    request_id=request_id,
-                    claim_id=claim_id,
-                    usage=record,
-                )
+            # A deferred call sends this write in the background, before its receipt.
+            if meter is None or not meter.defer_usage_write(item["call_id"], write):
+                write()
 
         started = time.monotonic()
         request = dict(request, worker_deadline=started + MAX_SECONDS)
@@ -266,9 +281,14 @@ class ProofRequestProcessor:
                     )):
                         raise TokenMeterError("token_accounting_unavailable")
                     meter = TokenMeter(self.api, operation_id, request_id, claim_id,
-                                       started + MAX_SECONDS)
+                                       started + MAX_SECONDS,
+                                       deferred=self.deferred_accounting,
+                                       count_prefetch=self.count_prefetch)
                     with token_meter_scope(meter), latency_stage("assessment"):
                         result = self.runtime.answer(request, **recipe_options)
+                        # Before settlement every usage and receipt write has finished; a failed
+                        # one fails the request as an inline failure does.
+                        meter.join()
                     if meter.failed:
                         raise TokenMeterError("token_meter_failed")
                     from pals_agent.recipe_exact_input import result_is_bound

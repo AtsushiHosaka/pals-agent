@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from _thread import LockType
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from threading import Lock
-from typing import Any, Protocol
+from typing import Any, NoReturn, Protocol
 from uuid import UUID
 
 from pals_agent.api_client import PalsApiError
@@ -24,6 +26,8 @@ from pals_agent.http_transport import HttpResponse, HttpTransport
 from pals_agent.model_roles import RECIPE_SEMANTIC_MODEL, RECIPE_SEMANTIC_REVIEW_MODEL
 from pals_agent.proof_reuse_usage import current_role
 from pals_agent.usage import PRICE_SNAPSHOTS, acknowledged_usage_scope, report_usage
+
+_logger = logging.getLogger(__name__)
 
 _ATOMIC_SEMANTIC_CALLS = {
     ("recipe_semantic_assessment", RECIPE_SEMANTIC_MODEL),
@@ -100,6 +104,9 @@ def token_meter_scope(meter: TokenMeter) -> Iterator[None]:
         yield
     finally:
         _active.reset(token)
+        # Never raises. Waits for every deferred usage/receipt write, so an exception leaves no
+        # task or thread behind (a no-op when nothing was deferred or prefetched).
+        meter.close()
 
 
 def _integer(value: object, *, maximum: int = 9_007_199_254_740_991) -> int:
@@ -169,7 +176,32 @@ class TokenMeter:
     failed: bool = False
     completed_calls: dict[str, str] = field(default_factory=dict)
     last_call_id: str | None = None
+    # PALS_METER_DEFERRED_ACCOUNTING_ENABLED (default off): the usage and receipt writes of a call
+    # run in the background and are joined before the next permit and before settlement.
+    deferred: bool = False
+    # PALS_METER_COUNT_PREFETCH_ENABLED (default off): a caller may start a token count early.
+    count_prefetch: bool = False
     _state_lock: LockType = field(default_factory=Lock, init=False, repr=False, compare=False)
+    _pending: list[Future[None]] = field(
+        default_factory=list, init=False, repr=False, compare=False
+    )
+    _tail_pool: ThreadPoolExecutor | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _count_pool: ThreadPoolExecutor | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _prefetched: dict[str, Future[Any]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _usage_writes: dict[str, list[Callable[[], None]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _usage_fallbacks: dict[str, list[Callable[[], None]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _deferred_failed: bool = field(default=False, init=False, repr=False, compare=False)
+    _closed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def snapshot_completed_calls(self) -> dict[str, str]:
         with self._state_lock:
@@ -186,6 +218,176 @@ class TokenMeter:
             if remaining <= 0 or self.failed:
                 raise TokenMeterError("token_meter_deadline")
         return remaining
+
+    # ---- deferred usage/receipt writes -------------------------------------------------------
+    def _submit(self, pool_name: str, task: Callable[[], Any]) -> Future[Any]:
+        """Run ``task`` in this context's copy (role, reporter, billing scope) on a meter pool."""
+        context = copy_context()
+        with self._state_lock:
+            if self._closed:
+                raise TokenMeterError("token_meter_closed")
+            if pool_name == "tail":
+                if self._tail_pool is None:
+                    self._tail_pool = ThreadPoolExecutor(
+                        max_workers=4, thread_name_prefix="pals-meter-tail"
+                    )
+                pool = self._tail_pool
+            else:
+                if self._count_pool is None:
+                    self._count_pool = ThreadPoolExecutor(
+                        max_workers=2, thread_name_prefix="pals-meter-count"
+                    )
+                pool = self._count_pool
+            future = pool.submit(context.run, task)
+            if pool_name == "tail":
+                self._pending.append(future)
+            return future
+
+    def wait_pending(self) -> None:
+        """Wait for every deferred write submitted so far. Never raises: a failure is recorded."""
+        while True:
+            with self._state_lock:
+                pending = [future for future in self._pending if not future.done()]
+                self._pending = pending
+            if not pending:
+                return
+            wait(pending)
+
+    def join(self) -> None:
+        """Wait for all deferred writes; raise if any usage/receipt write failed.
+
+        Called before settlement: no usage or receipt may be outstanding when the claim is settled,
+        and a failed write fails the request exactly as an inline failure does.
+        """
+        self.wait_pending()
+        with self._state_lock:
+            failed = self._deferred_failed
+        if failed:
+            raise TokenMeterError("proof_reuse_token_accounting_failed")
+
+    def close(self) -> None:
+        """Wait for deferred writes, drop unused count prefetches, stop the pools. Never raises."""
+        with suppress(Exception):
+            self.wait_pending()
+        with self._state_lock:
+            self._closed = True
+            tail, count = self._tail_pool, self._count_pool
+            prefetched = list(self._prefetched.values())
+            self._prefetched.clear()
+        if tail is not None:
+            tail.shutdown(wait=True)
+        if count is not None:
+            # A count is read-only and free. Give a running one a moment, then abandon it: it ends
+            # by its own HTTP timeout and must not hold the claim open.
+            with suppress(Exception):
+                wait(prefetched, timeout=1.0)
+            count.shutdown(wait=False, cancel_futures=True)
+
+    def defer_usage_write(self, call_id: str, write: Callable[[], None]) -> bool:
+        """Queue one usage API write of a deferred call; False means "run it now"."""
+        with self._state_lock:
+            queue = self._usage_writes.get(call_id)
+            if queue is None:
+                return False
+            queue.append(write)
+            return True
+
+    def usage_write_fallback(self, call_id: str, write: Callable[[], None]) -> bool:
+        """Keep the usage write that an atomic acknowledgement makes redundant, for a lost one."""
+        with self._state_lock:
+            queue = self._usage_fallbacks.get(call_id)
+            if queue is None:
+                return False
+            queue.append(write)
+            return True
+
+    def _run_usage_writes(self, call_id: str, *, fallbacks: bool = False) -> None:
+        with self._state_lock:
+            writes = (self._usage_fallbacks if fallbacks else self._usage_writes).pop(call_id, [])
+        for write in writes:
+            try:
+                write()
+            except Exception as exc:  # noqa: BLE001 - as report_usage: a usage write never raises
+                _logger.warning("Provider usage recording failed (%s)", type(exc).__name__)
+
+    def _forget_usage(self, call_id: str) -> None:
+        with self._state_lock:
+            self._usage_writes.pop(call_id, None)
+            self._usage_fallbacks.pop(call_id, None)
+
+    # ---- token count prefetch ----------------------------------------------------------------
+    @staticmethod
+    def _count_body(payload: dict[str, Any]) -> bytes:
+        # Forward every supported input/configuration field; only output limits and service tier
+        # are absent from the official count schema.
+        count_payload = {
+            key: payload[key] for key in ("model", "input", "text", "reasoning") if key in payload
+        }
+        return json.dumps(count_payload).encode("utf-8")
+
+    def prefetch_count(
+        self,
+        *,
+        transport: HttpTransport,
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        timeout_seconds: float,
+    ) -> None:
+        """Start the token count of ``payload`` now; ``request`` takes it for the same input.
+
+        Only a speed-up: ``request`` counts again itself when this one is missing, failed or
+        malformed, so the permit always carries a successful count of its own exact input.
+        """
+        if not self.count_prefetch or not _supported_input(payload.get("input"), embedding=False):
+            return
+        body = self._count_body(payload)
+        key = hashlib.sha256(body).hexdigest()
+        with self._state_lock:
+            if self._closed or self.failed or key in self._prefetched:
+                return
+        timeout = min(timeout_seconds, self.deadline - time.monotonic())
+        if timeout <= 0:
+            return
+
+        def fetch() -> HttpResponse:
+            return transport.request(
+                method="POST", url=endpoint + "/input_tokens", headers=headers, body=body,
+                timeout_seconds=timeout,
+            )
+
+        try:
+            future = self._submit("count", fetch)
+        except TokenMeterError:
+            return
+        with self._state_lock:
+            self._prefetched[key] = future
+
+    def _take_prefetched(self, body: bytes, deadline: float) -> int | None:
+        with self._state_lock:
+            future = self._prefetched.pop(hashlib.sha256(body).hexdigest(), None)
+        if future is None:
+            return None
+        try:
+            response = future.result(timeout=self._remaining(deadline))
+            return self._counted(response)
+        except TokenMeterError:
+            if self.failed:
+                raise
+            return None
+        except Exception:  # noqa: BLE001 - timeout, transport error: count again, as before
+            return None
+
+    @staticmethod
+    def _counted(response: HttpResponse) -> int:
+        counted = _object(response.body)
+        if (
+            response.status_code != 200
+            or set(counted) != {"object", "input_tokens"}
+            or counted["object"] != "response.input_tokens"
+        ):
+            raise TokenMeterError("token_count_unavailable")
+        return _integer(counted["input_tokens"])
 
     def request(
         self,
@@ -212,6 +414,12 @@ class TokenMeter:
             claim_id=self.claim_id,
             call_id=call_id,
         )
+        # Optional calls stay inline: their failure is absorbed by the caller at once.
+        defer = self.deferred and not _optional.get()
+        if defer:
+            with self._state_lock:
+                self._usage_writes[call_id] = []
+                self._usage_fallbacks[call_id] = []
         permitted = False
         receipt_attempted = False
         provider_body: dict[str, Any] | None = None
@@ -234,6 +442,38 @@ class TokenMeter:
                     call_id, str(provider_body.get("model", "")), telemetry_usage,
                     provider_request_id=provider_body.get("id"),
                 )
+
+        def fail(error: Exception) -> NoReturn:
+            """Settle a failed call: keep its cost, close its permit, raise the closed error."""
+            # Preserve incurred cost through the ordinary usage path on every
+            # failure, including an atomic transaction whose acknowledgement was
+            # lost. Exact usage replay is idempotent; the provider is never retried.
+            report_provider_usage()
+            self._run_usage_writes(call_id)
+            self._run_usage_writes(call_id, fallbacks=True)
+            # A lost success acknowledgement is NOT rewritten as unknown. The API
+            # may have committed it; final failure releases the operation regardless.
+            if permitted and not receipt_attempted:
+                # An unresolved permit is itself a server-side success barrier.
+                with suppress(Exception):
+                    self.api.record_token_receipt(
+                        dict(
+                            binding,
+                            status="unknown",
+                            input_tokens=0,
+                            output_tokens=0,
+                            cached_input_tokens=0,
+                            reasoning_output_tokens=0,
+                        ),
+                        timeout_seconds=max(0.001, min(5.0, self.deadline - time.monotonic())),
+                    )
+            if _optional.get():
+                raise OptionalTokenCallFailed("proof_reuse_optional_call_failed") from None
+            with self._state_lock:
+                self.failed = True
+            if isinstance(error, TokenBudgetExceededError):
+                raise TokenBudgetExceededError("token_budget_exceeded") from None
+            raise TokenMeterError("proof_reuse_token_accounting_failed") from None
 
         try:
             self._remaining(deadline)
@@ -272,28 +512,24 @@ class TokenMeter:
                 output_bound = _integer(payload["max_output_tokens"])
                 if output_bound == 0:
                     raise TokenMeterError("token_input_unsupported")
-                # Forward every supported input/configuration field; only output
-                # limits and service tier are absent from the official count schema.
-                count_payload = {
-                    key: payload[key]
-                    for key in ("model", "input", "text", "reasoning")
-                    if key in payload
-                }
-                count_response = transport.request(
-                    method="POST",
-                    url=endpoint + "/input_tokens",
-                    headers=headers,
-                    body=json.dumps(count_payload).encode("utf-8"),
-                    timeout_seconds=self._remaining(deadline),
-                )
-                counted = _object(count_response.body)
-                if (
-                    count_response.status_code != 200
-                    or set(counted) != {"object", "input_tokens"}
-                    or counted["object"] != "response.input_tokens"
-                ):
-                    raise TokenMeterError("token_count_unavailable")
-                input_bound = _integer(counted["input_tokens"])
+                count_body = self._count_body(payload)
+                prefetched = self._take_prefetched(count_body, deadline)
+                if prefetched is not None:
+                    input_bound = prefetched
+                else:
+                    count_response = transport.request(
+                        method="POST",
+                        url=endpoint + "/input_tokens",
+                        headers=headers,
+                        body=count_body,
+                        timeout_seconds=self._remaining(deadline),
+                    )
+                    input_bound = self._counted(count_response)
+            if defer:
+                # Server order is unchanged: this call's permit is checked after every earlier
+                # receipt, so a still-open bound never counts against the budget. The wait overlaps
+                # the token count above.
+                self.wait_pending()
             try:
                 self.api.permit_token_call(
                     dict(
@@ -360,8 +596,6 @@ class TokenMeter:
                 or re.fullmatch(r"resp_[A-Za-z0-9_-]{1,251}", body["id"]) is None
             ):
                 raise TokenMeterError("token_provider_unavailable")
-            receipt_timeout = self._remaining(deadline)
-            receipt_attempted = True
             actual_receipt = dict(
                 binding,
                 status="success",
@@ -370,59 +604,67 @@ class TokenMeter:
                 cached_input_tokens=cached,
                 reasoning_output_tokens=reasoning,
             )
-            if atomic:
-                if not callable(atomic_method):
-                    raise TokenMeterError("token_accounting_unavailable")
-                atomic_method(
-                    {
-                        "usage": {
-                            "call_id": call_id,
-                            "model_role": current_role(),
-                            "provider": "openai",
-                            "model": model,
-                            "price_snapshot_id": snapshot,
-                            "provider_request_id": body["id"],
-                            "input_tokens": actual_input,
-                            "output_tokens": actual_output,
-                            "cached_input_tokens": cached,
-                            "reasoning_tokens": reasoning,
+            if atomic and not callable(atomic_method):
+                raise TokenMeterError("token_accounting_unavailable")
+
+            def write_accounting() -> None:
+                # The durable writes: the one atomic transaction, or the receipt after the usage.
+                nonlocal receipt_attempted
+                receipt_timeout = self._remaining(deadline)
+                receipt_attempted = True
+                if atomic:
+                    atomic_method(  # type: ignore[misc]
+                        {
+                            "usage": {
+                                "call_id": call_id,
+                                "model_role": role,
+                                "provider": "openai",
+                                "model": model,
+                                "price_snapshot_id": snapshot,
+                                "provider_request_id": body["id"],
+                                "input_tokens": actual_input,
+                                "output_tokens": actual_output,
+                                "cached_input_tokens": cached,
+                                "reasoning_tokens": reasoning,
+                            },
+                            "receipt": actual_receipt,
                         },
-                        "receipt": actual_receipt,
-                    },
-                    timeout_seconds=receipt_timeout,
-                )
+                        timeout_seconds=receipt_timeout,
+                    )
+                else:
+                    self.api.record_token_receipt(actual_receipt, timeout_seconds=receipt_timeout)
+
+            role = current_role()
+            if defer:
+                # Provisional: the writes below must succeed before settlement, or the request
+                # fails (``join``). Callers that bind a QA call read these right after the call.
+                with self._state_lock:
+                    self.completed_calls[call_id] = role
+                    self.last_call_id = call_id
+                if atomic:
+                    # The local record is made now; its API write is kept only for a lost write.
+                    report_provider_usage(acknowledged=True)
+
+                def background() -> None:
+                    try:
+                        self._run_usage_writes(call_id)
+                        write_accounting()
+                        self._forget_usage(call_id)
+                    except Exception as failure:  # noqa: BLE001
+                        with self._state_lock:
+                            self._deferred_failed = True
+                            if self.completed_calls.get(call_id) == role:
+                                del self.completed_calls[call_id]
+                        fail(failure)
+
+                self._submit("tail", background)
+                return response
+            write_accounting()
+            if atomic:
                 report_provider_usage(acknowledged=True)
-            else:
-                self.api.record_token_receipt(actual_receipt, timeout_seconds=receipt_timeout)
             with self._state_lock:
-                self.completed_calls[call_id] = current_role()
+                self.completed_calls[call_id] = role
                 self.last_call_id = call_id
             return response
         except Exception as error:
-            # Preserve incurred cost through the ordinary usage path on every
-            # failure, including an atomic transaction whose acknowledgement was
-            # lost. Exact usage replay is idempotent; the provider is never retried.
-            report_provider_usage()
-            # A lost success acknowledgement is NOT rewritten as unknown. The API
-            # may have committed it; final failure releases the operation regardless.
-            if permitted and not receipt_attempted:
-                # An unresolved permit is itself a server-side success barrier.
-                with suppress(Exception):
-                    self.api.record_token_receipt(
-                        dict(
-                            binding,
-                            status="unknown",
-                            input_tokens=0,
-                            output_tokens=0,
-                            cached_input_tokens=0,
-                            reasoning_output_tokens=0,
-                        ),
-                        timeout_seconds=max(0.001, min(5.0, self.deadline - time.monotonic())),
-                    )
-            if _optional.get():
-                raise OptionalTokenCallFailed("proof_reuse_optional_call_failed") from None
-            with self._state_lock:
-                self.failed = True
-            if isinstance(error, TokenBudgetExceededError):
-                raise TokenBudgetExceededError("token_budget_exceeded") from None
-            raise TokenMeterError("proof_reuse_token_accounting_failed") from None
+            fail(error)

@@ -86,6 +86,25 @@ def chat_parallel_intent_enabled() -> bool:
     return value == "true"
 
 
+def _strict_flag(name: str) -> bool:
+    value = os.environ.get(name, "false")
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be true or false")
+    return value == "true"
+
+
+def token_deferred_accounting_enabled() -> bool:
+    """Default OFF: PALS_METER_DEFERRED_ACCOUNTING_ENABLED=true sends the usage and receipt writes
+    of a metered call in the background; they are joined before the next permit and settlement."""
+    return _strict_flag("PALS_METER_DEFERRED_ACCOUNTING_ENABLED")
+
+
+def token_count_prefetch_enabled() -> bool:
+    """Default OFF: PALS_METER_COUNT_PREFETCH_ENABLED=true counts the router's input tokens while
+    the Recipe review runs."""
+    return _strict_flag("PALS_METER_COUNT_PREFETCH_ENABLED")
+
+
 def build_pipeline(settings: AgentSettings) -> ProofPipeline:
     from pals_agent.proof_reuse_catalog import ApiProofReuseCatalog, NaturalDspDraftRetriever
 
@@ -211,9 +230,12 @@ def build_proof_request_processor(
             os.environ.get("PALS_ENV") in {"local", "prod"}
             and os.environ.get("PALS_TOKEN_ACCOUNTING_ENABLED") == "true"
         ),
+        deferred_accounting=token_deferred_accounting_enabled(),
+        count_prefetch=token_count_prefetch_enabled(),
         runtime=ChatRuntime(
             template_fastpath=chat_template_fastpath_enabled(),
             parallel_intent=chat_parallel_intent_enabled(),
+            count_prefetch=token_count_prefetch_enabled(),
             client=client,
             proof_runtime=ProofReuseRuntime(
                 client=client, catalog=ApiProofReuseCatalog(settings),
