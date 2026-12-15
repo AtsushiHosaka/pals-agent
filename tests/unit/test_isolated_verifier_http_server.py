@@ -938,6 +938,44 @@ def test_recipe_admission_lean_timeout_maps_to_closed_retryable_504(
     )
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "lean.sandbox_setup_failed",
+        "lean.prlimit_not_found",
+        "lean.not_found",
+        "lake.not_found",
+        "lean.project_not_found",
+    ],
+)
+def test_a_compiler_that_cannot_run_is_unavailable_not_a_compile_failure(
+    tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext, ssl.SSLContext, str], code: str,
+) -> None:
+    server_context, client_context, _, client_spki_sha256 = tls_contexts
+    verifier = StubVerifier(_diagnosed(code, "Lean child isolation could not be established."))
+    source = "import Mathlib\n\nexample : True := by trivial\n"
+    with _running_server(server_context, client_spki_sha256, verifier):
+        proof = _request(client_context, _verify_request("transport fixture"))
+        admission = _request(
+            client_context,
+            _recipe_admission_request(source, _admission_context()),
+            canonical=True,
+        )
+
+    assert proof == (
+        503,
+        {
+            "error_code": "verifier_unavailable",
+            "proof_job_id": "proof-1",
+            "retryable": True,
+            "schema_version": "pals.isolated-verifier-error.v1",
+        },
+    )
+    assert admission[0] == 503
+    assert admission[1]["failure_code"] == "verifier_not_ready"
+    assert admission[1]["retryable"] is True
+
+
 def test_recipe_admission_busy_uses_its_closed_retryable_registry(
     tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext, ssl.SSLContext, str],
 ) -> None:
