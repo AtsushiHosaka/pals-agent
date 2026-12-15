@@ -7,12 +7,18 @@ response, and 256 KiB of UTF-8 headers per direction. These exceed current
 20 MB image/65,536-byte OCR inputs and the 56 MB attachment response. They are
 transport limits, not permission to exceed any owning application limit.
 
+A child still serves exactly one request. With ``spares`` set, the next children
+are started ahead of their requests and wait on stdin: an image without stdlib
+bytecode (the official slim image) compiles the helper's imports from source in
+every child, which otherwise adds that time to every call.
+
 This module is not enabled by importing it. The optional factory defaults to
 the existing spawn transport and never retries a failed lightweight request.
 """
 
 from __future__ import annotations
 
+import atexit
 import base64
 import json
 import math
@@ -20,6 +26,7 @@ import os
 import selectors
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from dataclasses import dataclass
@@ -43,6 +50,9 @@ MAX_RESPONSE_BODY_BYTES = 64 * 1024 * 1024
 MAX_HEADER_BYTES = 256 * 1024
 MAX_URL_BYTES = 65_536
 MAX_STDERR_BYTES = 8_192
+# Idle children kept per worker process. The bound keeps the container's process limit.
+DEFAULT_SPARES = 2
+MAX_SPARES = 4
 _REQUEST_BYTES = 4 * ((MAX_REQUEST_BODY_BYTES + 2) // 3) + 6 * MAX_HEADER_BYTES + 524_288
 _BOOTSTRAP = "from pals_agent.lightweight_http_transport import _child_main; _child_main()"
 
@@ -299,6 +309,70 @@ def _exchange(
     return bytes(output)
 
 
+# Static module entry in the same immutable installed image. Request values and CA
+# path travel only via stdin; PYTHONPATH, credentials, proxies, user site and cwd
+# never select the child implementation.
+def _spawn() -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [sys.executable, "-I", "-B", "-c", _BOOTSTRAP],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        close_fds=True,
+        env={
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "LC_ALL": "C.UTF-8",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+    )
+
+
+_spare_lock = threading.Lock()
+_spare_children: list[subprocess.Popen[bytes]] = []
+_spare_owner = 0
+
+
+def _spares_of_this_process() -> list[subprocess.Popen[bytes]]:
+    """Call with the lock held. A forked process must not use its parent's children."""
+    global _spare_owner
+    if _spare_owner != os.getpid():
+        _spare_children.clear()
+        _spare_owner = os.getpid()
+    return _spare_children
+
+
+def _take_child(spares: int) -> subprocess.Popen[bytes]:
+    """A child for one request; with ``spares``, also start the replacements."""
+    if not spares:
+        return _spawn()
+    with _spare_lock:
+        waiting = _spares_of_this_process()
+        child = None
+        while waiting and child is None:
+            candidate = waiting.pop(0)
+            if candidate.poll() is None:
+                child = candidate
+            else:
+                _reap(candidate)
+        if child is None:
+            child = _spawn()
+        # A spare that cannot be started only costs the next call its head start.
+        with suppress(OSError):
+            while len(waiting) < spares:
+                waiting.append(_spawn())
+    return child
+
+
+def _reap_spares() -> None:
+    with _spare_lock:
+        waiting = _spares_of_this_process()
+        while waiting:
+            _reap(waiting.pop())
+
+
+atexit.register(_reap_spares)
+
+
 def _reap(child: subprocess.Popen[bytes]) -> None:
     try:
         if child.poll() is None:
@@ -332,6 +406,7 @@ def _response(raw: bytes, maximum: int) -> HttpResponse:
 @dataclass(frozen=True, slots=True)
 class LightweightHttpTransport:
     max_response_bytes: int = MAX_HTTP_RESPONSE_BYTES
+    spares: int = 0
 
     def __post_init__(self) -> None:
         if (
@@ -339,6 +414,8 @@ class LightweightHttpTransport:
             or not 0 < self.max_response_bytes <= MAX_RESPONSE_BODY_BYTES
         ):
             raise ValueError("max_response_bytes must fit the HTTP protocol budget")
+        if type(self.spares) is not int or not 0 <= self.spares <= MAX_SPARES:
+            raise ValueError("spares must fit the process budget")
         if os.name != "posix":
             raise ValueError("lightweight HTTP pipes require POSIX")
 
@@ -358,21 +435,7 @@ class LightweightHttpTransport:
             payload = _packet(method, url, headers, body, timeout, self.max_response_bytes)
             if time.monotonic() >= deadline:
                 raise HttpDeadlineExceeded("HTTP request exceeded its hard deadline")
-            # Static module entry in the same immutable installed image. Request
-            # values and CA path travel only via stdin; PYTHONPATH, credentials,
-            # proxies, user site and cwd never select the child implementation.
-            child = subprocess.Popen(
-                [sys.executable, "-I", "-B", "-c", _BOOTSTRAP],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                close_fds=True,
-                env={
-                    "PATH": "/usr/local/bin:/usr/bin:/bin",
-                    "LC_ALL": "C.UTF-8",
-                    "PYTHONDONTWRITEBYTECODE": "1",
-                },
-            )
+            child = _take_child(self.spares)
             raw = _exchange(child, payload, deadline, _response_limit(self.max_response_bytes))
             response = _response(raw, self.max_response_bytes)
             if time.monotonic() >= deadline:
@@ -392,5 +455,7 @@ def fresh_process_http_transport(
 ) -> HttpTransport:
     """Explicit opt-in only; unsupported platforms use spawn before any request."""
     if use_lightweight and sys.platform.startswith("linux"):
-        return LightweightHttpTransport(max_response_bytes=max_response_bytes)
+        return LightweightHttpTransport(
+            max_response_bytes=max_response_bytes, spares=DEFAULT_SPARES
+        )
     return HardDeadlineHttpTransport(max_response_bytes=max_response_bytes)
