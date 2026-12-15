@@ -34,6 +34,7 @@ from pals_agent.recipe_semantic_contract import (
     uuid,
 )
 from pals_agent.runtime_latency import latency_stage
+from pals_agent.token_meter import active_token_meter, permit_observer
 from pals_agent.usage import capture_usage
 
 RecipeBatch = Callable[[], dict[str, Any]]
@@ -60,6 +61,7 @@ def attempt(
     batch_loader: RecipeBatch,
     *,
     deadline: float,
+    on_dispatched: Callable[[], None] | None = None,
 ) -> SemanticAttempt | None:
     """Both real calls inspect the same ranked window; ranking never admits a match."""
     if not fresh_plain_request(request):
@@ -104,12 +106,23 @@ def attempt(
         max_output_tokens=MAX_OUTPUT_TOKENS,
     )
 
+    admitted: list[str] = []
+
+    def admit(position: str) -> None:
+        admitted.append(position)
+        if on_dispatched is not None and len(admitted) == len(_ROLES):
+            on_dispatched()
+
     def judge(position: str) -> dict[str, Any]:
         remaining = min(45.0, deadline - time.monotonic())
         if remaining < 1:
             raise SemanticReuseError("proof_reuse_deadline")
         provider_ids: list[str] = []
-        with model_role(_ROLES[position]), capture_usage() as records:
+        with (
+            model_role(_ROLES[position]),
+            capture_usage() as records,
+            permit_observer(lambda: admit(position)),
+        ):
             raw = fixed_client.generate(
                 model=_MODELS[position],
                 prompt=inputs[position],
@@ -143,6 +156,8 @@ def attempt(
             "result": result,
         }
 
+    if on_dispatched is not None and active_token_meter() is None:
+        on_dispatched()  # no permits to wait for
     # Separate Context objects preserve the role, image, billing and reporter
     # boundaries. Pool shutdown joins BOTH requests and their receipts on error.
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pals-semantic-recipe") as pool:

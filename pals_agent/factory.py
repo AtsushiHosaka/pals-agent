@@ -77,6 +77,15 @@ def chat_template_fastpath_enabled() -> bool:
     }
 
 
+def chat_parallel_intent_enabled() -> bool:
+    """Default OFF: PALS_CHAT_PARALLEL_INTENT_ENABLED=true starts the chat router while the
+    Recipe review runs."""
+    value = os.environ.get("PALS_CHAT_PARALLEL_INTENT_ENABLED", "false")
+    if value not in {"true", "false"}:
+        raise ValueError("PALS_CHAT_PARALLEL_INTENT_ENABLED must be true or false")
+    return value == "true"
+
+
 def build_pipeline(settings: AgentSettings) -> ProofPipeline:
     from pals_agent.proof_reuse_catalog import ApiProofReuseCatalog, NaturalDspDraftRetriever
 
@@ -204,6 +213,7 @@ def build_proof_request_processor(
         ),
         runtime=ChatRuntime(
             template_fastpath=chat_template_fastpath_enabled(),
+            parallel_intent=chat_parallel_intent_enabled(),
             client=client,
             proof_runtime=ProofReuseRuntime(
                 client=client, catalog=ApiProofReuseCatalog(settings),

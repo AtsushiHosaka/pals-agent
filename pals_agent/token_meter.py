@@ -11,7 +11,7 @@ import json
 import re
 import time
 from _thread import LockType
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -54,6 +54,21 @@ _active: ContextVar[TokenMeter | None] = ContextVar("pals_token_meter", default=
 
 
 _optional: ContextVar[bool] = ContextVar("pals_token_optional_call", default=False)
+
+
+_on_permit: ContextVar[Callable[[], None] | None] = ContextVar(
+    "pals_token_permit_observer", default=None
+)
+
+
+@contextmanager
+def permit_observer(callback: Callable[[], None]) -> Iterator[None]:
+    """Call ``callback`` once each permit requested in this context has been granted."""
+    token = _on_permit.set(callback)
+    try:
+        yield
+    finally:
+        _on_permit.reset(token)
 
 
 def active_token_meter() -> TokenMeter | None:
@@ -297,6 +312,9 @@ class TokenMeter:
                     raise TokenBudgetExceededError("token_budget_exceeded") from None
                 raise
             permitted = True
+            observer = _on_permit.get()
+            if observer is not None:
+                observer()
             response = transport.request(
                 method="POST",
                 url=endpoint,
