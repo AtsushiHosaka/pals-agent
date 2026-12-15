@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import ssl
 import subprocess
 import sys
@@ -257,19 +258,53 @@ def test_spares_are_started_ahead_serve_one_request_each_and_are_replaced(
     assert all(child.poll() is not None for child in children)
 
 
-def test_forked_process_ignores_the_parents_spares(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_forked_process_starts_with_a_free_lock_and_no_spares() -> None:
     owner._reap_spares()
     try:
         with server() as url:
             assert request(url, spares=1) == b"ok"
-            inherited = list(owner._spare_children)
-            monkeypatch.setattr(owner, "_spare_owner", -1)  # as seen after os.fork()
-            assert request(url, spares=1) == b"ok"
-            assert inherited[0] not in owner._spare_children and inherited[0].poll() is None
+        inherited = list(owner._spare_children)
+        assert len(inherited) == 1
+        with owner._spare_lock:  # as if another thread held it at the moment of fork
+            pid = os.fork()
+            if pid == 0:
+                free = owner._spare_lock.acquire(timeout=1)
+                os._exit(0 if free and not owner._spare_children else 1)
+        assert os.waitpid(pid, 0)[1] == 0
+        assert owner._spare_children == inherited and inherited[0].poll() is None
     finally:
         owner._reap_spares()
-        for child in inherited:
-            owner._reap(child)
+
+
+def test_no_child_is_started_while_the_spare_lock_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner._reap_spares()
+    original = subprocess.Popen
+    free: list[bool] = []
+
+    def launch(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        free.append(owner._spare_lock.acquire(blocking=False))
+        if free[-1]:
+            owner._spare_lock.release()
+        return original(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(owner.subprocess, "Popen", launch)
+    try:
+        with server() as url:
+            assert request(url, spares=2) == b"ok"
+    finally:
+        owner._reap_spares()
+    assert free == [True, True, True]
+
+
+def test_an_expired_deadline_starts_no_replacements() -> None:
+    owner._reap_spares()
+    child = owner._take_child(2, time.monotonic() - 1)
+    try:
+        assert owner._spare_children == []
+    finally:
+        owner._reap(child)
 
 
 def test_spare_count_is_bounded_and_the_linux_factory_uses_it(

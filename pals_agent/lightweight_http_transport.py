@@ -327,47 +327,63 @@ def _spawn() -> subprocess.Popen[bytes]:
     )
 
 
+# The lock only guards the list; no process is started or waited for while it is held,
+# so a caller never spends its request deadline behind another caller's replacements.
 _spare_lock = threading.Lock()
 _spare_children: list[subprocess.Popen[bytes]] = []
-_spare_owner = 0
 
 
-def _spares_of_this_process() -> list[subprocess.Popen[bytes]]:
-    """Call with the lock held. A forked process must not use its parent's children."""
-    global _spare_owner
-    if _spare_owner != os.getpid():
-        _spare_children.clear()
-        _spare_owner = os.getpid()
-    return _spare_children
+def _forget_spares_after_fork() -> None:
+    """A forked process has neither the thread that held the lock nor these children."""
+    global _spare_lock
+    _spare_lock = threading.Lock()
+    _spare_children.clear()
 
 
-def _take_child(spares: int) -> subprocess.Popen[bytes]:
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_spares_after_fork)
+
+
+def _take_child(spares: int, deadline: float) -> subprocess.Popen[bytes]:
     """A child for one request; with ``spares``, also start the replacements."""
     if not spares:
         return _spawn()
-    with _spare_lock:
-        waiting = _spares_of_this_process()
-        child = None
-        while waiting and child is None:
-            candidate = waiting.pop(0)
-            if candidate.poll() is None:
-                child = candidate
-            else:
-                _reap(candidate)
-        if child is None:
+    child = None
+    while child is None:
+        with _spare_lock:
+            candidate = _spare_children.pop(0) if _spare_children else None
+        if candidate is None:
             child = _spawn()
-        # A spare that cannot be started only costs the next call its head start.
-        with suppress(OSError):
-            while len(waiting) < spares:
-                waiting.append(_spawn())
+        elif candidate.poll() is None:
+            child = candidate
+        else:
+            _reap(candidate)
+    _start_spares(spares, deadline)
     return child
+
+
+def _start_spares(spares: int, deadline: float) -> None:
+    # A spare that cannot be started only costs a later call its head start.
+    with suppress(OSError):
+        while time.monotonic() < deadline:
+            with _spare_lock:
+                if len(_spare_children) >= spares:
+                    return
+            extra = _spawn()
+            with _spare_lock:
+                if len(_spare_children) < spares:
+                    _spare_children.append(extra)
+                    continue
+            _reap(extra)  # another caller filled the pool meanwhile
+            return
 
 
 def _reap_spares() -> None:
     with _spare_lock:
-        waiting = _spares_of_this_process()
-        while waiting:
-            _reap(waiting.pop())
+        waiting = list(_spare_children)
+        _spare_children.clear()
+    for child in waiting:
+        _reap(child)
 
 
 atexit.register(_reap_spares)
@@ -435,7 +451,7 @@ class LightweightHttpTransport:
             payload = _packet(method, url, headers, body, timeout, self.max_response_bytes)
             if time.monotonic() >= deadline:
                 raise HttpDeadlineExceeded("HTTP request exceeded its hard deadline")
-            child = _take_child(self.spares)
+            child = _take_child(self.spares, deadline)
             raw = _exchange(child, payload, deadline, _response_limit(self.max_response_bytes))
             response = _response(raw, self.max_response_bytes)
             if time.monotonic() >= deadline:
