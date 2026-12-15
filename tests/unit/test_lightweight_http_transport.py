@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import ssl
 import subprocess
 import sys
@@ -223,6 +224,98 @@ def test_two_thread_calls_have_independent_fresh_children(
         assert list(pool.map(request, [url, url])) == [b"ok", b"ok"]
     assert len({child.pid for child in children}) == 2
     assert all(child.poll() == 0 for child in children)
+
+
+def test_spares_are_started_ahead_serve_one_request_each_and_are_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner._reap_spares()
+    original = subprocess.Popen
+    children: list[subprocess.Popen[bytes]] = []
+
+    def launch(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        child = original(*args, **kwargs)  # type: ignore[call-overload]
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(owner.subprocess, "Popen", launch)
+    try:
+        with server() as url:
+            assert request(url, spares=2) == b"ok"
+            assert len(children) == 3 and children[0].poll() == 0
+            assert request(url, spares=2) == b"ok"
+            # The second request used a child that already existed and started one more.
+            assert len(children) == 4 and children[1].poll() == 0
+            assert [child.poll() for child in children[2:]] == [None, None]
+
+            # A spare that died while waiting is dropped, not handed a request.
+            children[2].kill()
+            children[2].wait()
+            assert request(url, spares=2) == b"ok"
+            assert children[3].poll() == 0
+    finally:
+        owner._reap_spares()
+    assert all(child.poll() is not None for child in children)
+
+
+def test_forked_process_starts_with_a_free_lock_and_no_spares() -> None:
+    owner._reap_spares()
+    try:
+        with server() as url:
+            assert request(url, spares=1) == b"ok"
+        inherited = list(owner._spare_children)
+        assert len(inherited) == 1
+        with owner._spare_lock:  # as if another thread held it at the moment of fork
+            pid = os.fork()
+            if pid == 0:
+                free = owner._spare_lock.acquire(timeout=1)
+                os._exit(0 if free and not owner._spare_children else 1)
+        assert os.waitpid(pid, 0)[1] == 0
+        assert owner._spare_children == inherited and inherited[0].poll() is None
+    finally:
+        owner._reap_spares()
+
+
+def test_no_child_is_started_while_the_spare_lock_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner._reap_spares()
+    original = subprocess.Popen
+    free: list[bool] = []
+
+    def launch(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        free.append(owner._spare_lock.acquire(blocking=False))
+        if free[-1]:
+            owner._spare_lock.release()
+        return original(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(owner.subprocess, "Popen", launch)
+    try:
+        with server() as url:
+            assert request(url, spares=2) == b"ok"
+    finally:
+        owner._reap_spares()
+    assert free == [True, True, True]
+
+
+def test_an_expired_deadline_starts_no_replacements() -> None:
+    owner._reap_spares()
+    child = owner._take_child(2, time.monotonic() - 1)
+    try:
+        assert owner._spare_children == []
+    finally:
+        owner._reap(child)
+
+
+def test_spare_count_is_bounded_and_the_linux_factory_uses_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for value in (-1, owner.MAX_SPARES + 1, True):
+        with pytest.raises(ValueError):
+            owner.LightweightHttpTransport(spares=value)
+    monkeypatch.setattr(sys, "platform", "linux")
+    transport = owner.fresh_process_http_transport(use_lightweight=True)
+    assert transport.spares == owner.DEFAULT_SPARES  # type: ignore[attr-defined]
 
 
 def test_existing_large_image_and_attachment_budgets_are_supported() -> None:
