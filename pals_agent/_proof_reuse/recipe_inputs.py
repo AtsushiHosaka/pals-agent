@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import time
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -37,11 +38,15 @@ class _RecipeInputsMixin(_RecipeFirstMixin):
     def semantic_recipe_input(
         self, request: dict[str, Any], *, recipe_batch: RecipeBatch | None,
         claim_id: str | None, deadline: float,
+        on_dispatched: Callable[[], None] | None = None,
     ) -> SemanticAttempt | None:
         if recipe_batch is None or claim_id is None:
             return None
         try:
-            return semantic_attempt(self.client, request, claim_id, recipe_batch, deadline=deadline)
+            return semantic_attempt(
+                self.client, request, claim_id, recipe_batch, deadline=deadline,
+                on_dispatched=on_dispatched,
+            )
         except SemanticReuseError as error:
             raise ProofReuseError(error.code) from error
 
