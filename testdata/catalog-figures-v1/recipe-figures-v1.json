@@ -272,7 +272,7 @@
    }
   },
   {
-   "answer_sha256": "867bc7cedc3827ef6357826f04b8955d6d7f789b0705b3811686b91636b4c5cc",
+   "answer_sha256": "09115485ae8ace3e6c3985ced818932fdfd0035ccac1bb0a4a12b38b58200aa0",
    "recipe_id": "textbook.geometry_circle.intersecting_chords_converse",
    "visualization": {
     "parameters": {
@@ -318,7 +318,7 @@
    }
   },
   {
-   "answer_sha256": "c59a551c49824950f5a727c47aa90879aabe49b02af56e44ddeee97d28e2a7af",
+   "answer_sha256": "4add0db477864ba9a92feb7f4a5755149286c1760eb7d785a80273e38168a97e",
    "recipe_id": "textbook.geometry_circle.secants_converse",
    "visualization": {
     "parameters": {
@@ -370,7 +370,7 @@
    }
   },
   {
-   "answer_sha256": "1e6c8b824a8514cdd1666160496de43b23998edae6fe9a48748b440904826bdb",
+   "answer_sha256": "e0735f16492944afc5d26751eaa088aa9229dcb60148457f0e2889f5d71976c7",
    "recipe_id": "textbook.geometry_circle.tangent_chord_angle_converse",
    "visualization": {
     "parameters": {
@@ -452,7 +452,7 @@
    }
   },
   {
-   "answer_sha256": "5a2d3335524ec4a906e1a7df4209351bbc416e95460652db0c7b39508408aa2e",
+   "answer_sha256": "6f0c79935d59a9fa63b139a86949bd69f64e1573b63899b713521695e68ecde8",
    "recipe_id": "textbook.geometry_circle.tangent_secant_power",
    "visualization": {
     "parameters": {

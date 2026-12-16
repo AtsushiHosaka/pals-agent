@@ -10,7 +10,7 @@ from pals_agent.figure_calls import validate_figure_call
 ROOT = Path(__file__).parents[2] / "testdata/catalog-figures-v1"
 GENERATED = json.loads((ROOT / "recipe-figures-v1.json").read_text())
 # pals-api pins the same digest on app/domain/recipe_figures_v1.json.
-REGISTRY_SHA256 = "16e8d4b6d104489b9373ccbbedae6b09950068f8b1ae836195bfb93a9fffcdc7"
+REGISTRY_SHA256 = "b14d235b69fb24e6760d4856c7e6d95e3545424b3d35d773fc786ed5aa8356d9"
 
 
 def test_generated_catalog_is_closed_and_unique():
