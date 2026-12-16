@@ -13,7 +13,11 @@ from pals_agent._worker.constants import VisibilityExtender
 from pals_agent._worker.ports import _AcquisitionResult, _NoProgressDelivery
 from pals_agent._worker.proof_jobs import _ProofJobsMixin
 from pals_agent._worker.repair_seed import _api_repair_seed_from_worker_input
-from pals_agent._worker.values import _is_canonical_uuid4, _required_verification_candidate_id
+from pals_agent._worker.values import (
+    _is_canonical_uuid4,
+    _required_verification_candidate_id,
+    _unacked,
+)
 from pals_agent.api_client import PalsApiError
 from pals_agent.pipeline import ApiRepairSeed
 from pals_agent.runtime_latency import latency_stage
@@ -36,21 +40,21 @@ class _FetchStageMixin(_ProofJobsMixin):
         claim_id: str | None, extend_visibility: VisibilityExtender | None,
     ) -> bool:
         if extend_visibility is None:
-            return False
+            return _unacked("resume_without_visibility")
         try:
             self.api_client.retry_verification_candidate_reconciliation(
                 proof_job_id=proof_job_id,
                 candidate_id=_required_verification_candidate_id(proof_job),
             )
         except (PalsApiError, ValueError):
-            return False
+            return _unacked("reconciliation_retry_failed")
         reconciled = self._wait_for_candidate_reconciliation(
             proof_job_id=proof_job_id,
             extend_visibility=extend_visibility,
             refresh_visibility=True,
         )
         if reconciled is None:
-            return False
+            return _unacked("resume_reconciliation_unsettled")
         return self.process_proof_job(
             proof_job_id,
             claim_id=claim_id,
@@ -66,7 +70,7 @@ class _FetchStageMixin(_ProofJobsMixin):
         if request_linked and not isinstance(context["proof_request_id"], str):
             raise _NoProgressDelivery("linked_request_id_invalid", proof_job)
         if request_linked and not _is_canonical_uuid4(context["proof_request_id"]):
-            return False
+            return _unacked("linked_request_id_not_uuid4")
         formal_statement = context.get("formal_statement")
         if not isinstance(formal_statement, str) or not formal_statement.strip():
             formal_statement = None
@@ -79,7 +83,7 @@ class _FetchStageMixin(_ProofJobsMixin):
             # cannot read may be readable by another and stays for redelivery.
             if _repair_seed_fields_absent(proof_job):
                 raise _NoProgressDelivery("compile_failure_without_repair_seed", proof_job)
-            return False
+            return _unacked("repair_seed_unreadable")
         return _GenerationInputs(request_linked, formal_statement, api_repair_seed)
 
     def _claim_generation(
@@ -96,7 +100,7 @@ class _FetchStageMixin(_ProofJobsMixin):
             extend_visibility=extend_visibility,
         )
         if not generation.acquired:
-            return generation.acknowledge
+            return generation.acknowledge or _unacked("generation_not_acquired")
 
         # A pre-existing API repair receipt belongs to the ordinary model path.  Do not perform a
         # fresh Recipe selection over that durable attempt, or change its retry semantics.
@@ -108,7 +112,7 @@ class _FetchStageMixin(_ProofJobsMixin):
                         proof_job_id=proof_job_id, mutation_claim_id=claim_id,
                     )
             except RuntimeError:
-                return False
+                return _unacked("recipe_selection_failed")
             if recipe_attempt is not None:
                 # This branch intentionally precedes pipeline construction: the selected source is
                 # immutable catalog material, not an LLM prompt or a repair seed.  Any failure here

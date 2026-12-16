@@ -17,6 +17,7 @@ from pals_agent._worker.generate_stage import _GenerateStageMixin, _GenerationRu
 from pals_agent._worker.lean_matching import _target_matches_statement
 from pals_agent._worker.repair_seed import _candidate_artifact_uri, _optional_keyword
 from pals_agent._worker.review_evidence import _localized_failure_diagnostic
+from pals_agent._worker.values import _unacked
 from pals_agent.api_client import PalsApiError
 from pals_agent.explanation_v2 import draft_text_from_proof_job
 from pals_agent.lean_target import extract_single_target_declaration
@@ -33,9 +34,9 @@ class _FinalizeStageMixin(_GenerateStageMixin):
     ) -> bool:
         lean_code = proof_job.get("lean_code")
         if not isinstance(lean_code, str) or not lean_code.strip():
-            return False
+            return _unacked("verified_lean_code_missing")
         if claim_id is None or extend_visibility is None:
-            return False
+            return _unacked("explanation_without_claim")
         carry = _T2_CARRY.get()
         return self._ensure_summary_explanation(
             proof_job_id=proof_job_id,
@@ -66,7 +67,7 @@ class _FinalizeStageMixin(_GenerateStageMixin):
                     not isinstance(progress.latest_lean_code, str)
                     or not progress.latest_lean_code.strip()
                 ):
-                    return False
+                    return _unacked("pending_lean_code_missing")
                 target_declaration = extract_single_target_declaration(progress.latest_lean_code)
                 if target_declaration is None or not _target_matches_statement(
                     statement,
@@ -90,7 +91,7 @@ class _FinalizeStageMixin(_GenerateStageMixin):
                         lean_code=progress.latest_lean_code,
                     )
                 except ValueError:
-                    return False
+                    return _unacked("candidate_artifact_uri_invalid")
                 candidate_id = str(uuid.uuid4())
                 try:
                     self.api_client.submit_verification_candidate(
@@ -108,9 +109,9 @@ class _FinalizeStageMixin(_GenerateStageMixin):
                         source_binding_sha256=None,
                     )
                     if not candidate_import_recovered:
-                        return False
+                        return _unacked("candidate_import_unconfirmed")
                 except ValueError:
-                    return False
+                    return _unacked("candidate_invalid")
                 candidate_submitted = True
 
             if progress.latest_state in _NON_VERIFIED_TERMINAL_STATES:
@@ -126,13 +127,13 @@ class _FinalizeStageMixin(_GenerateStageMixin):
                     refresh_visibility=candidate_import_recovered,
                 )
                 if reconciled is None:
-                    return False
+                    return _unacked("reconciliation_unsettled")
                 return self._resume_with_carry(
                     t2_carry, reconciled, proof_job_id=proof_job_id, claim_id=claim_id,
                     extend_visibility=extend_visibility,
                 )
             if progress.latest_state != "verified" or not progress.latest_lean_code:
-                return False
+                return _unacked("generation_not_verified")
             return self._ensure_summary_explanation(
                 proof_job_id=proof_job_id,
                 theorem_statement=statement,

@@ -14,7 +14,14 @@ from typing import Any
 
 import rfc8785
 
+from pals_agent._worker import facade as _api
 from pals_agent._worker.constants import _OUTPUT_LANGUAGES
+
+
+def _unacked(reason: str) -> bool:
+    """Log why a delivery keeps its receipt. `reason` is a closed label, never content."""
+    _api._logger.warning("worker_delivery_unacked reason=%s", reason)
+    return False
 
 
 def _is_canonical_uuid4(value: str) -> bool:
