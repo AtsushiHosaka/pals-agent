@@ -13,6 +13,8 @@ indexed or published, so none of them is retrievable in any deployment.
 | `publication.py` | Writes `pals.recipe-authoring-manifest.v1` files for chosen ids, with the toolchain binding of `requested-math-seeds-v1` |
 | `verify.py` | Compiles the exact materialized sources with the pinned Lean and audits axioms |
 | `verified.json` | SHA-256 of each materialized source that passed `verify.py` |
+| `screen.py` | Static screening of the card text and the choice of a first batch |
+| `first-batch-ids.txt` | 150 ids chosen by `screen.py` for mathematical review |
 
 ```sh
 PYTHONPATH=. python testdata/textbook-recipes-v1/verify.py \
@@ -33,6 +35,24 @@ compiles every manifest alone.
   independent review.
 - The published catalog shall not grow before the Terra second review is deployed, and needs the
   LRC-027 false-reuse run (parent repository, `specs/lean-recipe-catalog`).
+
+## First batch
+
+`PYTHONPATH=. python testdata/textbook-recipes-v1/screen.py --write` rebuilds `first-batch-ids.txt`.
+A card is rejected when
+
+- `unintroduced_symbol`: a variable letter of the answer is introduced by no formula or phrase of
+  the answer itself;
+- `outline_only`: the answer is shorter than 100 characters, or says that it is an outline, omits a
+  step or takes a fact as known;
+- `beginner_library_citation`: `level` is `middle`, `high` or `1` and `cites_library_result` is set.
+
+The batch takes passing beginner cards in turn from each domain, ordered by the SHA-256 of the id.
+
+These are text heuristics with false positives and false negatives. They do not check that an
+answer is correct, complete or suited to the learner, and they replace neither the mathematical
+review nor the conditions above. Being listed publishes and admits nothing. A catalog above 32
+entries is ranked by pals-api, not by `recipe_local_retrieval`.
 
 ## Left out of the import
 
