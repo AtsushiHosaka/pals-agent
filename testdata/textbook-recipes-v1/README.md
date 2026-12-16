@@ -40,3 +40,10 @@ compiles every manifest alone.
 - 76 cards that compile but raise a linter warning (unused variables, overlapping instances,
   deprecated names). Their ids are in `excluded-linter-warnings.txt`.
 - The Draft and OpenMath data of pals-agent#27. They need a vocabulary the verifier does not accept.
+
+## Learning-order rewrites (pals#181)
+
+46 geometry answers were replaced by the rewrites of the 2026-11-03 learning-order audit that
+passed independent review and use no radians. Lean targets and proofs are unchanged. The replaced
+answers that the audit marked as worth keeping as advanced proofs are in `advanced-answers.jsonl`.
+Cards waiting for a decision (pals#183) and the unreviewed rewrites are unchanged.
