@@ -65,3 +65,10 @@ def test_no_card_repeats_another_corpus():
     assert not identifiers & {card["id"] for card in cards}
     assert not targets & {" ".join(card["target"].split()) for card in cards}
     assert len({" ".join(card["target"].split()) for card in cards}) == len(cards)
+
+
+def test_stored_answer_splits_paragraphs_at_sentence_ends():
+    answer = "第一段落である。\n第二段落で\n$x=1$\nである。\n\n第三段落である。\n"
+    assert _publication().stored_answer({"answer": answer}) == (
+        "第一段落である。\n\n第二段落で\n$x=1$\nである。\n\n第三段落である。"
+    )

@@ -6,6 +6,7 @@ every name.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, cast
 
 from pals_agent._pipeline.request_context import (
@@ -21,9 +22,13 @@ from pals_agent.models import (
     Diagnostic,
     GenerationFeedback,
     ProofRequest,
+    RepairRouteAttemptEvidence,
     RepairRouteDecision,
     RepairRouteSelectionError,
 )
+from pals_agent.proof_fastpaths import DETERMINISTIC_ROUTE_PROVIDER, deterministic_repair_route
+
+_LOGGER = logging.getLogger("pals_agent.pipeline")
 
 _HARNESS_MISMATCH_CODES = frozenset({"lean.formal_harness_mismatch"})
 _STATEMENT_MISMATCH_CODES = frozenset({"lean.formal_harness_mismatch", "lean.statement_mismatch"})
@@ -156,9 +161,47 @@ def _select_repair_route(
     feedback: GenerationFeedback,
 ) -> RepairRouteDecision:
     if callable(getattr(generator, "select_repair_route", None)):
-        return cast(RepairRouteSelector, generator).select_repair_route(request, feedback)
+        try:
+            return cast(RepairRouteSelector, generator).select_repair_route(request, feedback)
+        except RepairRouteSelectionError as exc:
+            # pals-agent#145: a selection that was tried and failed does not end the job. A
+            # provider failure still does, and so does a selector that never made a call.
+            if exc.provider_failure or not exc.selector_attempts:
+                raise
+            return _fallback_repair_route(request, feedback, exc)
     raise RepairRouteSelectionError(
         "Generator does not expose LLM DSP repair route selection."
+    )
+
+
+def _fallback_repair_route(
+    request: ProofRequest,
+    feedback: GenerationFeedback,
+    failure: RepairRouteSelectionError,
+) -> RepairRouteDecision:
+    """The deterministic route, or ``prove`` (which regenerates any missing Draft or Sketch).
+
+    The status contract of the API takes a selection only when its last attempt is ``selected``
+    and holds at most three, so the failed calls are kept in the rationale and outputs instead.
+    """
+    outcomes = ",".join(item.outcome for item in failure.selector_attempts)
+    _LOGGER.warning("repair_route_selection_fallback outcomes=%s", outcomes)
+    decided = deterministic_repair_route(request, feedback)
+    route = decided.route if decided is not None else "prove"
+    return RepairRouteDecision(
+        route=route,
+        rationale=f"Route selection failed ({outcomes}); resumed deterministically.",
+        raw_model_output="",
+        prompt=failure.prompt,
+        model=failure.model,
+        provider=DETERMINISTIC_ROUTE_PROVIDER,
+        elapsed_ms=failure.elapsed_ms,
+        attempt_outputs=failure.attempt_outputs,
+        selector_attempts=(
+            RepairRouteAttemptEvidence(
+                attempt=1, outcome="selected", diagnostic_code=None, route=route
+            ),
+        ),
     )
 
 

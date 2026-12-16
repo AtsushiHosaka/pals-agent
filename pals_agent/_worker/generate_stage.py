@@ -22,6 +22,7 @@ from pals_agent._worker.ports import _AcquisitionResult
 from pals_agent._worker.review_evidence import _localized_failure_diagnostic
 from pals_agent._worker.review_stage import _ReviewStageMixin
 from pals_agent._worker.status import _proof_status_context, _status_diagnostics
+from pals_agent._worker.values import _unacked
 from pals_agent.api_client import PalsApiError, ProofJobNotFoundError
 from pals_agent.artifacts import ArtifactPersistenceError
 from pals_agent.lean_target import extract_single_target_declaration
@@ -200,7 +201,7 @@ class _GenerateStageMixin(_ReviewStageMixin):
                             proof_job_id=proof_job_id, mutation_claim_id=claim_id,
                         )
                 except (ValueError, RecipeSelectionUnavailableError):
-                    return False
+                    return _unacked("prepared_recipe_selection_unavailable")
                 if isinstance(decision, RecipeAttemptV1):
                     return self._submit_selected_recipe_candidate(
                         proof_job=proof_job,
@@ -214,7 +215,7 @@ class _GenerateStageMixin(_ReviewStageMixin):
                         decision, proof_job_id=proof_job_id, mutation_claim_id=claim_id
                     )
                 except RuntimeError:
-                    return False
+                    return _unacked("no_recipe_record_failed")
                 run_kwargs["prepared_request"] = prepared
             with usage_scope(lambda usage: self.api_client.record_usage(
                 proof_job_id=proof_job_id, claim_id=claim_id, usage=usage
@@ -224,7 +225,7 @@ class _GenerateStageMixin(_ReviewStageMixin):
                     else time.monotonic() + (generation.lease_deadline - self.monotonic())
                 ),
                 should_stop=self.stop_requested,
-            ):
+            ), self._lean_stream_scope(proof_job_id=proof_job_id, claim_id=claim_id):
                 run_result = pipeline.run_statement(**run_kwargs)
         except OpenMathStructuringError:
             on_status(

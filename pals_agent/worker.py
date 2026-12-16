@@ -17,6 +17,7 @@ import logging as logging
 import math as math
 import re as re
 import time as time
+import traceback as traceback
 import uuid as uuid
 from collections.abc import Callable as Callable
 from collections.abc import Iterator as Iterator
@@ -27,6 +28,7 @@ from contextvars import ContextVar as ContextVar
 from dataclasses import dataclass as dataclass
 from dataclasses import replace as replace
 from datetime import datetime as datetime
+from pathlib import Path as Path
 from typing import Any as Any
 from typing import Final as Final
 from typing import Literal as Literal
@@ -262,6 +264,7 @@ from pals_agent._worker.values import (
     _required_verification_candidate_id as _required_verification_candidate_id,
 )
 from pals_agent._worker.values import _text_sha256 as _text_sha256
+from pals_agent._worker.values import _unacked as _unacked
 from pals_agent.api_client import PalsApiError as PalsApiError
 from pals_agent.api_client import ProofJobNotFoundError as ProofJobNotFoundError
 from pals_agent.artifacts import ArtifactPersistenceError as ArtifactPersistenceError
@@ -463,7 +466,20 @@ class SqsProofWorker(_LoopMixin):
         except (ProofJobNotFoundError, PalsApiError):
             # API failures leave the receipt for redelivery.  They are operationally retryable
             # from the worker's point of view and must not terminate the polling process.
-            acknowledged = False
+            acknowledged = _unacked("api_error")
+        except (BotoCoreError, ClientError):
+            raise  # run_forever backs off and bounds these.
+        except Exception as exc:
+            # pals-agent#141: one delivery's bug must not end the process or its lane. The receipt
+            # is handled as for an API failure: kept, with its visibility unchanged, because a
+            # claim taken in this delivery stays held and an early return would only burn receives.
+            # The queue's redrive policy bounds the repeats. No message or content is logged.
+            where = traceback.extract_tb(exc.__traceback__)[-1]
+            _logger.error(
+                "worker_delivery_unexpected_error kind=%s error=%s at=%s:%s",
+                task.kind, type(exc).__name__, Path(where.filename).name, where.lineno,
+            )
+            acknowledged = _unacked("unexpected_error")
 
         if acknowledged:
             sqs.delete_message(
@@ -506,7 +522,7 @@ class SqsProofWorker(_LoopMixin):
         if isinstance(inputs, bool):
             return inputs
         if claim_id is None or extend_visibility is None:
-            return False
+            return _unacked("generation_without_claim")
         generation = self._claim_generation(
             proof_job_id, proof_job=proof_job, inputs=inputs,
             claim_id=claim_id, extend_visibility=extend_visibility,

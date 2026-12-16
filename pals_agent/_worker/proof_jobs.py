@@ -28,7 +28,7 @@ from pals_agent._worker.ports import _NoProgressDelivery
 from pals_agent._worker.reconciliation import _ReconciliationMixin
 from pals_agent._worker.repair_seed import _recipe_candidate_artifact_uri
 from pals_agent._worker.status import _observed_job
-from pals_agent._worker.values import _canonical_json_sha256, _text_sha256
+from pals_agent._worker.values import _canonical_json_sha256, _text_sha256, _unacked
 from pals_agent.api_client import PalsApiError
 from pals_agent.pipeline import ProofPipeline
 from pals_agent.recipe_attempt import RecipeAttemptV1
@@ -62,7 +62,7 @@ class _ProofJobsMixin(_ReconciliationMixin):
         do not know it (or recurse within one delivery) never terminalize.
         """
         if getattr(self.settings, "proof_capability", "full") != "full":
-            return False
+            return _unacked("proof_capability")
         proof_job = (
             resume_with if resume_with is not None else self.api_client.get_proof_job(proof_job_id)
         )
@@ -81,7 +81,7 @@ class _ProofJobsMixin(_ReconciliationMixin):
                 delivery_attempt is None
                 or delivery_attempt < _NO_PROGRESS_TERMINALIZE_RECEIVE_COUNT
             ):
-                return False
+                return _unacked("no_progress_wait")
             return self._terminalize_no_progress(
                 proof_job_id, stalled=stalled, delivery_attempt=delivery_attempt,
             )
@@ -120,7 +120,7 @@ class _ProofJobsMixin(_ReconciliationMixin):
                 # What this scope rejects depends on the worker's own version (the models and
                 # route it knows, its image parser), so a newer worker may accept the same job.
                 # Not a verdict about the job: leave it for redelivery.
-                return False
+                return _unacked("chat_input_rejected")
             return self._process_proof_job(
                 proof_job_id, proof_job=proof_job, claim_id=claim_id,
                 extend_visibility=extend_visibility,
@@ -141,9 +141,10 @@ class _ProofJobsMixin(_ReconciliationMixin):
         """
         snapshot = stalled.proof_job
         if snapshot.get("state") not in _NO_PROGRESS_TERMINALIZABLE_STATES:
-            return False
+            return _unacked("no_progress_state_not_terminalizable")
         if _api._has_pending_api_candidate(snapshot):
-            return False  # The API-owned verifier still has work in flight.
+            # The API-owned verifier still has work in flight.
+            return _unacked("no_progress_candidate_pending")
         try:
             response = self.api_client.terminalize_stalled_proof_job(
                 proof_job_id=proof_job_id,
@@ -151,11 +152,11 @@ class _ProofJobsMixin(_ReconciliationMixin):
                 observed=_observed_job(snapshot),
             )
         except Exception:
-            return False
+            return _unacked("no_progress_terminalize_failed")
         if not isinstance(response, dict) or response.get("outcome") not in {
             "terminalized", "already_terminal",
         }:
-            return False
+            return _unacked("no_progress_terminalize_refused")
         note_latency("no_progress_terminalized", 1)
         _api._logger.warning(
             "worker_proof_job_no_progress_terminalized reason=%s receive_count=%d job_sha256=%s",
@@ -314,7 +315,7 @@ class _ProofJobsMixin(_ReconciliationMixin):
                 artifacts_bucket=self.settings.artifacts_bucket,
             )
         except ValueError:
-            return False
+            return _unacked("recipe_artifact_uri_invalid")
         recovered = False
         try:
             self.api_client.submit_recipe_verification_candidate(
@@ -333,9 +334,9 @@ class _ProofJobsMixin(_ReconciliationMixin):
                 source_binding_sha256=_canonical_json_sha256(attempt.candidate_source_payload()),
             )
             if not recovered:
-                return False
+                return _unacked("recipe_candidate_import_unconfirmed")
         except ValueError:
-            return False
+            return _unacked("recipe_candidate_invalid")
         # seq41 (pals#496): a Recipe attempt never enters proving, so show its source while the
         # API holds the job in compiling. Best-effort and flag-gated like every preview.
         self._send_progress_preview(
@@ -348,7 +349,7 @@ class _ProofJobsMixin(_ReconciliationMixin):
             refresh_visibility=recovered,
         )
         if reconciled is None:
-            return False
+            return _unacked("recipe_reconciliation_unsettled")
         return self.process_proof_job(
             proof_job_id=proof_job_id,
             claim_id=mutation_claim_id,

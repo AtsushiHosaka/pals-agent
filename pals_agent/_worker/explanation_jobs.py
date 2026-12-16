@@ -33,7 +33,11 @@ from pals_agent._worker.review_evidence import (
     _public_explanation_content,
     _review_failure_reason,
 )
-from pals_agent._worker.values import _required_output_language, _required_text
+from pals_agent._worker.values import (
+    _canonical_json_sha256,
+    _required_output_language,
+    _required_text,
+)
 from pals_agent.api_client import PalsApiError
 from pals_agent.explanation_fallback import (
     deliver_unreviewed_explanation,
@@ -175,13 +179,20 @@ class _ExplanationJobsMixin(_ClarificationsMixin):
         def fail(code: str, reason: str, *, log: str) -> bool:
             log_failure(log)
             if explanation_fallback_enabled():
+                # pals-agent#144: a candidate that QA rejected is never sent, whatever failed
+                # afterwards (a deadline or a generation error while writing the correction).
+                content = _public_explanation_content(candidates[-1]) if candidates else None
+                if content is not None and _canonical_json_sha256(content) in {
+                    item["candidate_sha256"]
+                    for item in private_review_failures
+                    if item["category"] == "rejected"
+                }:
+                    content = None
                 response = deliver_unreviewed_explanation(
                     self.api_client, proof_job_id=proof_job_id, claim_id=claim_id,
                     theorem_statement=theorem_statement, lean_code=lean_code, language=language,
                     reason=reason, private_review_failures=private_review_failures,
-                    candidate_content=(
-                        _public_explanation_content(candidates[-1]) if candidates else None
-                    ),
+                    candidate_content=content,
                 )
                 if response is not None:
                     return _terminal_response_persisted(
@@ -301,9 +312,10 @@ class _ExplanationJobsMixin(_ClarificationsMixin):
             self._raise_if_generation_deadline_reached(permit.deadline)
         except ExplanationDeadlineExceeded:
             return fail("pals.explanation_deadline_exceeded", "timeout", log="deadline")
-        except ProofOutputReviewError:
+        except ProofOutputReviewError as exc:
             return fail(
-                "pals.explanation_review_failed", "qa_rejected_or_unavailable",
+                "pals.explanation_review_failed",
+                "qa_rejected" if exc.category == "rejected" else "qa_unavailable",
                 log=_review_failure_reason(private_review_failures),
             )
         except Exception as exc:

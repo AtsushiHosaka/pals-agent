@@ -22,6 +22,7 @@ from pals_agent._worker.status import _absent
 from pals_agent._worker.values import (
     _required_generation_session_id,
     _required_verification_candidate_id,
+    _unacked,
 )
 from pals_agent.explanation_v2 import draft_text_from_proof_job
 from pals_agent.explanations import ProofSemanticReviewUnavailable
@@ -45,7 +46,8 @@ class _ReviewStageMixin(_FetchStageMixin):
         try:
             candidate_id = _required_verification_candidate_id(proof_job)
         except ValueError:
-            return False  # An id format this version does not know is not a missing one.
+            # An id format this version does not know is not a missing one.
+            return _unacked("review_candidate_id_unknown_format")
         is_recipe_attempt = proof_job.get("attempt_source") == "recipe"
         if is_recipe_attempt:
             return self._request_recipe_review(
@@ -59,7 +61,7 @@ class _ReviewStageMixin(_FetchStageMixin):
         try:
             generation_session_id = _required_generation_session_id(proof_job)
         except ValueError:
-            return False
+            return _unacked("review_session_id_unknown_format")
         stored_target = (
             proof_job["status_context"].get("target_declaration")
             if isinstance(proof_job.get("status_context"), dict)
@@ -69,7 +71,8 @@ class _ReviewStageMixin(_FetchStageMixin):
             raise _NoProgressDelivery("semantic_review_target_missing", proof_job)
         target_declaration = _persisted_target_declaration(proof_job, lean_code)
         if target_declaration is None:
-            return False  # Declaration extraction is this version's parser, not the job's.
+            # Declaration extraction is this version's parser, not the job's.
+            return _unacked("review_target_unparsed")
         artifact_uri = proof_job.get("result_artifact_uri")
         if not isinstance(artifact_uri, str) or not artifact_uri:
             raise _NoProgressDelivery("semantic_review_artifact_missing", proof_job)
@@ -83,7 +86,7 @@ class _ReviewStageMixin(_FetchStageMixin):
         if binding is None and binding_definitive:
             raise _NoProgressDelivery("semantic_review_binding_mismatch", proof_job)
         if binding is None or binding["candidate_status"] != "semantic_review":
-            return False
+            return _unacked("review_binding_unavailable")
         request_context = proof_job.get("request_context")
         formal_statement = (
             request_context.get("formal_statement")
@@ -99,7 +102,7 @@ class _ReviewStageMixin(_FetchStageMixin):
             or not math.isfinite(timeout_seconds)
             or not 1 <= timeout_seconds <= 300
         ):
-            return False
+            return _unacked("review_timeout_invalid")
         if extend_visibility is not None:
             try:
                 # The production reviewer permits at most three schema attempts,
@@ -107,7 +110,7 @@ class _ReviewStageMixin(_FetchStageMixin):
                 # of them plus settlement margin; never acquire a generation claim.
                 extend_visibility(3 * math.ceil(timeout_seconds) + 30)
             except Exception:
-                return False
+                return _unacked("review_visibility_failed")
         # The model call of the explanation does not depend on this review, only its claim and
         # write do (the API accepts them for a verified job). Start the call now and adopt it
         # after the approval is settled; every other outcome drops it. See
@@ -167,8 +170,10 @@ class _ReviewStageMixin(_FetchStageMixin):
                         proof_job_id=proof_job_id, failure=failure,
                     )
                 except Exception:
-                    return False
-                return _semantic_review_terminal_response(response, proof_job_id=proof_job_id)
+                    return _unacked("review_unavailable_settle_failed")
+                return _semantic_review_terminal_response(
+                    response, proof_job_id=proof_job_id
+                ) or _unacked("review_unavailable_not_settled")
             evidence = _semantic_review_evidence(
                 candidate_id=candidate_id,
                 theorem_statement=statement,
@@ -186,12 +191,14 @@ class _ReviewStageMixin(_FetchStageMixin):
             except Exception:
                 # A transport failure after settlement is ambiguous; readback/redelivery is the
                 # only authority allowed to decide whether the durable state changed.
-                return False
+                return _unacked("review_settle_failed")
             settled = _semantic_review_terminal_response(
                 response,
                 proof_job_id=proof_job_id,
             )
-            if not settled or not approved:
+            if not settled:
+                return _unacked("review_not_settled")
+            if not approved:
                 return settled
             # The semantic-review delivery is the first point at which the proof is durably
             # verified.  Continue with learner-facing work on this receipt when it has a

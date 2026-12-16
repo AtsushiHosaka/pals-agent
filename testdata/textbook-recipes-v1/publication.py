@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import rfc8785
@@ -28,6 +29,13 @@ def load_cards() -> list[dict]:
         for path in sorted((ROOT / "cards").glob("*.jsonl"))
         for line in path.read_text().splitlines()
     ]
+
+
+def stored_answer(card: dict) -> str:
+    """The answer text a search entry stores for a card; figures are bound to these exact bytes."""
+    # Markdown joins lines split by one newline, so a line that ends a sentence needs a blank line
+    # to end its paragraph. A line that stops mid-sentence around a long formula stays joined.
+    return re.sub(r"。\n(?!\n)", "。\n\n", card["answer"].strip())
 
 
 def manifest(card: dict) -> dict:

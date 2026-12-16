@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import sys
@@ -27,7 +28,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -228,6 +229,8 @@ def queue_observation(message: Any, now_ms: float | None = None) -> dict[str, in
             "receive_count": int(attributes["ApproximateReceiveCount"]),
         }
     except Exception:  # noqa: BLE001 -- missing attributes must not affect the delivery.
+        # Without the receive count a job that cannot progress is never ended (pals-agent#146).
+        logging.getLogger(__name__).warning("sqs_queue_observation_unavailable")
         return None
 
 
@@ -396,6 +399,11 @@ class TimedTransport:
     def __post_init__(self) -> None:
         if self.service not in {"api", "provider"}:
             raise ValueError("timing transport classification configuration invalid")
+
+    def streaming(self, on_delta: Callable[[str], None]) -> TimedTransport | None:
+        """The delegate's streaming form with the same timing; None when it has none."""
+        opener = getattr(self.delegate, "streaming", None)
+        return replace(self, delegate=opener(on_delta)) if callable(opener) else None
 
     def request(
         self,

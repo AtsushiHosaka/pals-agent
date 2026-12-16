@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Protocol
 
+from pals_agent import lean_stream
 from pals_agent._generator.blocks import (  # noqa: F401
     _catalog_block,
     _diagnostics_for_prompt,
@@ -70,6 +71,7 @@ from pals_agent._generator.repair_guidance import (  # noqa: F401
     _unknown_identifiers,
 )
 from pals_agent.failure_brief import sanitised_failure_brief
+from pals_agent.lean_stream import partial_lean_code
 from pals_agent.linked_chat import selected_generation_model, selected_generation_reasoning_effort
 from pals_agent.mlx import MlxError
 from pals_agent.model_roles import RELEASE_MODEL, ModelRole, fixed_model_default
@@ -102,6 +104,7 @@ from pals_agent.t2_lane import (
 _LEAN_BLOCK_RE = re.compile(r"```(?:lean4?|Lean)?\s*(.*?)```", re.DOTALL)
 
 _MAX_REPAIR_INSTRUCTION_BYTES = 8_192
+_ROUTE_TIMEOUT_SECONDS = 15.0
 
 
 class TextGenerationClient(Protocol):
@@ -218,7 +221,16 @@ class HybridLeanGenerator:
         for attempt in range(1, 4):
             try:
                 with model_role(ModelRole.ROUTE):
-                    raw_model_output = client.generate(model=model, prompt=current_prompt)
+                    # A short classification: do not wait for the client's generation timeout.
+                    # Other clients (MLX, local Ollama) keep their own.
+                    raw_model_output = (
+                        client.generate(
+                            model=model, prompt=current_prompt,
+                            timeout_seconds=_ROUTE_TIMEOUT_SECONDS,
+                        )
+                        if isinstance(client, OpenAIResponsesClient)
+                        else client.generate(model=model, prompt=current_prompt)
+                    )
                 attempt_outputs.append(raw_model_output)
                 parsed = parse_repair_route_decision(raw_model_output)
                 selector_attempts.append(
@@ -263,6 +275,8 @@ class HybridLeanGenerator:
                         selector_attempts=tuple(selector_attempts),
                         provider_failure=kind,
                     ) from exc
+                if attempt < 3:
+                    time.sleep(float(attempt))
             except RepairRouteSelectionError as exc:
                 last_error = exc
                 selector_attempts.append(
@@ -493,9 +507,24 @@ class HybridLeanGenerator:
         draft: GeneratedDraft | None,
     ) -> GeneratedProof:
         """T2 no-Sketch lane: the full proof in one call from the Draft (no Sketch exists)."""
-        return self._prove(
-            request, draft, None, lambda: _direct_prove_prompt_for(request, draft)
+        with lean_stream.lean_call(lambda text: self._streamed_lean(request, text)):
+            return self._prove(
+                request, draft, None, lambda: _direct_prove_prompt_for(request, draft)
+            )
+
+    def _streamed_lean(self, request: ProofRequest, text: str) -> str:
+        """The unfinished answer as the Lean to show, laid out and screened like a final one."""
+        lean_code = partial_lean_code(text)
+        if not lean_code:
+            return ""
+        lean_code = _with_full_mathlib_import(lean_code)
+        if self.fixed_statement_template and request.formal_statement:
+            lean_code = assemble(lean_code, str(request.formal_statement))
+        blocked = isolation_enabled() and (
+            inspect_output(text, kind="prose").blocking_codes
+            or inspect_output(lean_code, kind="lean", allow_sorry=True).blocking_codes
         )
+        return "" if blocked else lean_code
 
     def generate_patch(
         self,

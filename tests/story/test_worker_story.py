@@ -994,8 +994,8 @@ def test_worker_run_once_does_not_delete_message_after_processing_error(
     monkeypatch.setattr("pals_agent.worker.boto3.client", lambda *_args, **_kwargs: sqs)
     worker = _worker(pipeline=ExplodingPipeline())
 
-    with pytest.raises(RuntimeError, match="pipeline failed"):
-        worker.run_once()
+    # pals-agent#141: the error no longer ends the process; the receipt is still kept.
+    assert worker.run_once() is True
 
     assert sqs.deleted == []
 
