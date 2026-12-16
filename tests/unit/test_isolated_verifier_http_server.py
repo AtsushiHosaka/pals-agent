@@ -27,6 +27,7 @@ from pals_agent.lean_verifier.http_server import (
     create_server,
     pinned_recipe_admission_context,
 )
+from pals_agent.lean_verifier.proof_trace import ProofTraceError
 from pals_agent.models import Diagnostic, VerificationResult
 
 _RELEASE_ID = UUID("018a3b10-514d-4d6d-845e-3f322b74bca0")
@@ -119,6 +120,7 @@ def _running_server(
     handshake_timeout_seconds: float = 5,
     http_timeout_seconds: float = 10,
     library_profile: str | None = None,
+    proof_trace: object = None,
 ) -> Iterator[object]:
     settings = IsolatedVerifierHttpSettings(
         bind_host="127.0.0.1",
@@ -136,7 +138,12 @@ def _running_server(
         handshake_timeout_seconds=handshake_timeout_seconds,
         http_timeout_seconds=http_timeout_seconds,
     )
-    server = create_server(settings, verifier=verifier, admission_verifier=admission_verifier)
+    server = create_server(
+        settings,
+        verifier=verifier,
+        admission_verifier=admission_verifier,
+        proof_trace=cast(Any, proof_trace),
+    )
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -1026,6 +1033,120 @@ def test_pinned_recipe_admission_context_binds_exact_workspace_bytes(tmp_path: P
         context.compiler_command["workspace_lean_toolchain_sha256"]
         == hashlib.sha256(toolchain.read_bytes()).hexdigest()
     )
+
+
+class _StubExtractor:
+    def __init__(self, *, blocks: bool = False, fails: bool = False) -> None:
+        self.blocks, self.fails = blocks, fails
+        self.verified: set[str] = set()
+        self.started = Event()
+
+    def remember_verified(self, lean_code: str) -> None:
+        self.verified.add(lean_code)
+
+    def was_verified(self, lean_code: str) -> bool:
+        return lean_code in self.verified
+
+    def extract(self, lean_code: str, cancel: Event) -> dict[str, dict[str, Any]]:
+        self.started.set()
+        if self.fails:
+            raise ProofTraceError("failed")
+        if self.blocks:
+            assert cancel.wait(timeout=5)
+            raise ProofTraceError("preempted")
+        return {"en": {"text": "x" * 20_000}}
+
+
+def _trace_request(lean_code: str) -> bytes:
+    body = json.dumps({
+        "lean_code": lean_code,
+        "proof_job_id": "proof-1",
+        "schema_version": "pals.proof-trace-request.v1",
+    }).encode()
+    return (
+        b"POST /v1/proof-trace HTTP/1.1\r\n" + _headers()
+        + b"Content-Type: application/json\r\nContent-Length: "
+        + str(len(body)).encode() + b"\r\n\r\n" + body
+    )
+
+
+def test_proof_trace_is_only_for_a_source_this_verifier_accepted(
+    tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext, ssl.SSLContext, str],
+) -> None:
+    server_context, client_context, _, client_spki_sha256 = tls_contexts
+    extractor = _StubExtractor()
+    source = "theorem t : True := trivial"
+    with _running_server(
+        server_context, client_spki_sha256, StubVerifier(_success()), proof_trace=extractor,
+    ):
+        status, refused = _request(client_context, _trace_request(source))
+        assert (status, refused["error_code"]) == (409, "proof_trace_source_not_verified")
+        assert not extractor.started.is_set()
+        assert _request(client_context, _verify_request(source))[0] == 200
+        status, explained = _request(client_context, _trace_request(source))
+
+    # Larger than any verification response: this route has its own bound.
+    assert status == 200
+    assert explained == {
+        "documents": {"en": {"text": "x" * 20_000}},
+        "lean_sha256": hashlib.sha256(source.encode()).hexdigest(),
+        "proof_job_id": "proof-1",
+        "schema_version": "pals.proof-trace-response.v1",
+    }
+
+
+def test_a_failed_extraction_leaves_verification_unchanged(
+    tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext, ssl.SSLContext, str],
+) -> None:
+    server_context, client_context, _, client_spki_sha256 = tls_contexts
+    source = "theorem t : True := trivial"
+    with _running_server(
+        server_context, client_spki_sha256, StubVerifier(_success()),
+        proof_trace=_StubExtractor(fails=True),
+    ):
+        first = _request(client_context, _verify_request(source))
+        status, failed = _request(client_context, _trace_request(source))
+        second = _request(client_context, _verify_request(source))
+
+    assert (status, failed["error_code"], failed["retryable"]) == (422, "proof_trace_failed", False)
+    assert first == second and first[0] == 200
+
+
+def test_a_verification_request_preempts_extraction_and_takes_no_longer_slot(
+    tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext, ssl.SSLContext, str],
+) -> None:
+    server_context, client_context, _, client_spki_sha256 = tls_contexts
+    extractor = _StubExtractor(blocks=True)
+    source = "theorem t : True := trivial"
+    answers: list[tuple[int, dict[str, Any]]] = []
+    with _running_server(
+        server_context, client_spki_sha256, StubVerifier(_success()), proof_trace=extractor,
+    ):
+        assert _request(client_context, _verify_request(source))[0] == 200
+        thread = Thread(
+            target=lambda: answers.append(_request(client_context, _trace_request(source)))
+        )
+        thread.start()
+        assert extractor.started.wait(timeout=5)
+        status, refused = _request(client_context, _trace_request(source))
+        assert (status, refused["error_code"]) == (503, "proof_trace_busy")
+        assert _request(client_context, _verify_request(source))[0] == 200
+        thread.join(timeout=5)
+
+    assert [(status, body["error_code"]) for status, body in answers] == [
+        (503, "proof_trace_busy")
+    ]
+
+
+def test_without_the_extractor_the_route_does_not_exist(
+    tls_contexts: tuple[ssl.SSLContext, ssl.SSLContext, ssl.SSLContext, str],
+) -> None:
+    server_context, client_context, _, client_spki_sha256 = tls_contexts
+    with (
+        _running_server(server_context, client_spki_sha256, StubVerifier(_success())),
+        pytest.raises((OSError, http.client.HTTPException)),
+    ):
+        _request(client_context, _trace_request("theorem t : True := trivial"))
 
 
 def _create_certificates(root: Path) -> None:

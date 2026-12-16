@@ -917,7 +917,9 @@ def _run_limited_process(
     environment: dict[str, str],
     timeout_seconds: float,
     output_limit_bytes: int,
+    cancel: threading.Event | None = None,
 ) -> _ProcessResult:
+    """``cancel`` makes the supervisor kill everything, which reads as an interruption."""
     _enable_child_subreaper()
     pressure_before = _cgroup_pressure()
     status_read, status_write = os.pipe()
@@ -972,9 +974,16 @@ def _run_limited_process(
     backstop = time.monotonic() + timeout_seconds + _SUPERVISOR_GRACE_SECONDS
     drain_until: float | None = None
     output_limited = False
+    cancelled = False
     try:
         while selector.get_map() or process.poll() is None:
             now = time.monotonic()
+            if (
+                cancel is not None and cancel.is_set()
+                and not cancelled and process.poll() is None
+            ):
+                cancelled = True
+                process.terminate()
             if process.poll() is None:
                 if now >= backstop:
                     _kill_process_group(process)

@@ -1,3 +1,10 @@
+# Optional proof explanation program. It is private, so it is not part of this repository: pass it
+# with `--build-context translator=<checkout of the pinned commit>`. Without it the image is built
+# as before and the feature stays unavailable. An image that carries it goes only to a private
+# registry.
+FROM scratch AS translator
+COPY README.md /no-translator
+
 FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -25,7 +32,12 @@ WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY pals_agent ./pals_agent
 
-RUN pip wheel --wheel-dir /wheels .
+COPY --from=translator / /build/translator/
+
+RUN pip wheel --wheel-dir /wheels . \
+    && if [ -f translator/pyproject.toml ]; then \
+         pip wheel --no-deps --wheel-dir /wheels/translator ./translator; \
+       fi
 
 
 FROM python:3.12-slim AS runtime
@@ -48,6 +60,9 @@ COPY --from=builder --chown=65532:65532 /build/lean-workspace /app/lean-workspac
 COPY --from=builder /wheels /wheels
 
 RUN pip install --no-index --find-links=/wheels pals-agent \
+    && if [ -d /wheels/translator ]; then \
+         pip install --no-index --no-deps /wheels/translator/*.whl; \
+       fi \
     && rm -rf /wheels
 
 USER 65532:65532

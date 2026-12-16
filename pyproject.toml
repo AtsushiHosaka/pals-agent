@@ -26,6 +26,7 @@ dev = [
 [project.scripts]
 pals-agent = "pals_agent.cli:main"
 pals-geometry = "pals_agent.synthetic_geometry:main"
+pals-proof-trace-lean = "pals_agent.lean_verifier.proof_trace_lean:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["pals_agent"]

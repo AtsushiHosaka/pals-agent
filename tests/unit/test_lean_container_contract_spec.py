@@ -70,3 +70,16 @@ def test_pae_017_compose_uses_bounded_cold_compile_deadline_pair() -> None:
     from pals_agent.lean_verifier.http_runtime import _MAX_TIMEOUT_SECONDS
 
     assert _MAX_TIMEOUT_SECONDS == 300
+
+
+def test_the_private_translator_comes_only_from_an_optional_build_context() -> None:
+    dockerfile = (REPOSITORY_ROOT / "docker" / "lean-verifier.Dockerfile").read_text(
+        encoding="utf-8"
+    )
+
+    # An empty stage by default; `--build-context translator=<dir>` replaces it.
+    assert "FROM scratch AS translator\n" in dockerfile
+    assert "if [ -f translator/pyproject.toml ]" in dockerfile
+    assert "if [ -d /wheels/translator ]" in dockerfile
+    # Its source is never vendored here.
+    assert not (REPOSITORY_ROOT / "lean_translator").exists()

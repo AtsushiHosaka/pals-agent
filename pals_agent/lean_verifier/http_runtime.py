@@ -27,6 +27,7 @@ from pals_agent.lean_verifier.http_server import (
     create_server,
     pinned_recipe_admission_context,
 )
+from pals_agent.lean_verifier.proof_trace import build_proof_trace_extractor
 from pals_agent.lean_verifier.tls_material import (
     Boto3SecretBinaryReader,
     MountedFileSecretBinaryReader,
@@ -84,6 +85,8 @@ class HttpVerifierRuntimeSettings:
     # modules every plan also imports. ``None`` keeps verification over the source's own imports.
     import_plan_index: Path | None = None
     import_plan_base_modules: tuple[str, ...] = ()
+    # Opt-in proof explanations; it also needs an image built with the translator.
+    proof_trace_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> HttpVerifierRuntimeSettings:
@@ -107,6 +110,7 @@ class HttpVerifierRuntimeSettings:
             ),
             import_plan_index=_import_plan_index(),
             import_plan_base_modules=_import_plan_base_modules(),
+            proof_trace_enabled=_proof_trace_enabled(),
             binding=VerifierDeploymentBinding(
                 release_id=release_id,
                 deployment_binding_sha256=_required("PALS_VERIFIER_DEPLOYMENT_BINDING_SHA256"),
@@ -188,6 +192,15 @@ def main() -> None:
                 max_concurrent_compiles=settings.max_concurrent_compiles,
             ),
             verifier=verifier,
+            proof_trace=(
+                build_proof_trace_extractor(
+                    project_dir=settings.project_dir,
+                    scratch_dir=_SCRATCH_DIRECTORY,
+                    library_profile=settings.library_profile.name,
+                )
+                if settings.proof_trace_enabled
+                else None
+            ),
             # Admission receipts bind the literal lake-env command. Keep that
             # contract even when proof-job compilation reuses setup.
             admission_verifier=LeanVerifier(
@@ -226,6 +239,13 @@ def _reuse_lake_environment() -> bool:
     value = os.getenv("PALS_LEAN_REUSE_LAKE_ENVIRONMENT", "false")
     if value not in {"true", "false"}:
         raise ValueError("PALS_LEAN_REUSE_LAKE_ENVIRONMENT must be true or false")
+    return value == "true"
+
+
+def _proof_trace_enabled() -> bool:
+    value = os.getenv("PALS_VERIFIER_PROOF_TRACE_ENABLED", "false")
+    if value not in {"true", "false"}:
+        raise ValueError("PALS_VERIFIER_PROOF_TRACE_ENABLED must be true or false")
     return value == "true"
 
 
