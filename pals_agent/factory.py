@@ -93,6 +93,18 @@ def _strict_flag(name: str) -> bool:
     return value == "true"
 
 
+def chat_early_preflight_enabled() -> bool:
+    """Default OFF: PALS_CHAT_EARLY_PREFLIGHT_ENABLED=true starts the preflight as soon as the
+    early router answers lean. Needs PALS_CHAT_PARALLEL_INTENT_ENABLED."""
+    return _strict_flag("PALS_CHAT_EARLY_PREFLIGHT_ENABLED")
+
+
+def recipe_early_non_reuse_enabled() -> bool:
+    """Default OFF: PALS_RECIPE_EARLY_NON_REUSE_ENABLED=true goes on after the first judge's
+    non-reuse; the other judge is joined before the chat answer returns."""
+    return _strict_flag("PALS_RECIPE_EARLY_NON_REUSE_ENABLED")
+
+
 def token_deferred_accounting_enabled() -> bool:
     """Default OFF: PALS_METER_DEFERRED_ACCOUNTING_ENABLED=true sends the usage and receipt writes
     of a metered call in the background; they are joined before the next permit and settlement."""
@@ -235,6 +247,8 @@ def build_proof_request_processor(
         runtime=ChatRuntime(
             template_fastpath=chat_template_fastpath_enabled(),
             parallel_intent=chat_parallel_intent_enabled(),
+            early_preflight=chat_early_preflight_enabled(),
+            early_non_reuse=recipe_early_non_reuse_enabled(),
             count_prefetch=token_count_prefetch_enabled(),
             client=client,
             proof_runtime=ProofReuseRuntime(

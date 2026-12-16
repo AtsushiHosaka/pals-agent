@@ -39,13 +39,14 @@ class _RecipeInputsMixin(_RecipeFirstMixin):
         self, request: dict[str, Any], *, recipe_batch: RecipeBatch | None,
         claim_id: str | None, deadline: float,
         on_dispatched: Callable[[], None] | None = None,
+        on_pending: Callable[[Callable[[], dict[str, Any]]], None] | None = None,
     ) -> SemanticAttempt | None:
         if recipe_batch is None or claim_id is None:
             return None
         try:
             return semantic_attempt(
                 self.client, request, claim_id, recipe_batch, deadline=deadline,
-                on_dispatched=on_dispatched,
+                on_dispatched=on_dispatched, on_pending=on_pending,
             )
         except SemanticReuseError as error:
             raise ProofReuseError(error.code) from error

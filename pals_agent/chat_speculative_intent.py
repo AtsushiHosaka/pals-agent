@@ -44,6 +44,7 @@ def eligible(request: dict[str, Any]) -> bool:
 def review_with_route(
     review: Callable[[Callable[[], None]], SemanticAttempt | None],
     route: Callable[[bool], Routed],
+    follow: Callable[[Routed], None] | None = None,
 ) -> tuple[SemanticAttempt | None, Routed | None]:
     """Run ``review`` here and ``route(early=True)`` beside it, after the review's own permits.
 
@@ -52,15 +53,20 @@ def review_with_route(
     any other failure of it fails the request as the serial call would.
     """
     metered = active_token_meter() is not None
-    released, abandoned, permitted = Event(), Event(), Event()
+    released, abandoned, permitted, reviewed = Event(), Event(), Event(), Event()
 
     def early() -> Routed | None:
         released.wait()
         if abandoned.is_set():
             return None
         # Optional: a refused or failed early call must not cancel the required review calls.
-        with optional_token_calls(), permit_observer(permitted.set):
-            return route(True)
+        with optional_token_calls():
+            with permit_observer(permitted.set):
+                routed = route(True)
+            # Ahead of the review only; afterwards the serial call is just as early.
+            if follow is not None and not reviewed.is_set() and not abandoned.is_set():
+                follow(routed)
+            return routed
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="pals-chat-intent") as pool:
         future = pool.submit(copy_context().run, early)
@@ -68,6 +74,7 @@ def review_with_route(
         try:
             semantic = review(released.set)
             answered = semantic is not None and semantic.answer is not None
+            reviewed.set()
         finally:
             if answered:
                 abandoned.set()

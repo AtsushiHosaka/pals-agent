@@ -6,6 +6,8 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -15,6 +17,7 @@ from pals_agent.chat_images import (
     chat_input_data,
     chat_input_sha256,
 )
+from pals_agent.early_preflight import EarlyPreflight, early_preflight_scope
 from pals_agent.figure_calls import FIGURE_INSTRUCTION, labels_occur_in, split_figure
 from pals_agent.linked_chat import linked_chat_scope, validate_generation_settings
 from pals_agent.material_context import MATERIAL_INSTRUCTION, MaterialContext
@@ -34,7 +37,7 @@ from pals_agent.proof_reuse import (
     _validate_json_storage_text,
 )
 from pals_agent.proof_reuse_usage import model_role
-from pals_agent.recipe_semantic import RecipeBatch
+from pals_agent.recipe_semantic import RecipeBatch, SemanticReuseError
 from pals_agent.token_meter import active_token_meter
 
 INTENT_MODEL = "gpt-6.1-sol"
@@ -123,11 +126,40 @@ class ChatRuntime:
     # starts before the Recipe review, so the router call need not wait for it. See
     # TokenMeter.prefetch_count.
     count_prefetch: bool = False
+    # Default OFF (PALS_CHAT_EARLY_PREFLIGHT_ENABLED): the preflight starts when the early router
+    # answers lean, without waiting for the review. See early_preflight. Needs parallel_intent.
+    early_preflight: bool = False
+    # Default OFF (PALS_RECIPE_EARLY_NON_REUSE_ENABLED): one judge's non-reuse is enough to go on.
+    early_non_reuse: bool = False
 
     def answer(
         self, request: dict[str, Any], recipe_lookup: RecipeLookup | None = None, *,
         recipe_search: RecipeSearch | None = None, claim_id: str | None = None,
         recipe_batch: RecipeBatch | None = None,
+    ) -> ProofReuseResult:
+        # Set only when the review returned before its second judge. That judge is always
+        # joined here, and its failure replaces whatever happened meanwhile, as in serial order.
+        pending: list[Callable[[], dict[str, Any]]] = []
+        try:
+            result = self._answer(
+                request, recipe_lookup, recipe_search=recipe_search, claim_id=claim_id,
+                recipe_batch=recipe_batch, on_pending=pending.append,
+            )
+        except BaseException:
+            if pending:
+                failed = _join_review(pending[0], None)
+                if failed is not None:
+                    return failed
+            raise
+        if not pending:
+            return result
+        return _join_review(pending[0], result) or result
+
+    def _answer(
+        self, request: dict[str, Any], recipe_lookup: RecipeLookup | None, *,
+        recipe_search: RecipeSearch | None, claim_id: str | None,
+        recipe_batch: RecipeBatch | None,
+        on_pending: Callable[[Callable[[], dict[str, Any]]], None],
     ) -> ProofReuseResult:
         deadline = min(
             time.monotonic() + MAX_SECONDS,
@@ -153,6 +185,8 @@ class ChatRuntime:
                 )
             evidence["phase"] = "recipe_semantic_review"
             semantic = routed = None
+            early = EarlyPreflight()
+            later = on_pending if self.early_non_reuse else None
             if self.count_prefetch and recipe_batch is not None:
                 self._prefetch_route_count(request)
             if (
@@ -163,13 +197,20 @@ class ChatRuntime:
                 semantic, routed = chat_speculative_intent.review_with_route(
                     lambda on_dispatched: self.proof_runtime.semantic_recipe_input(
                         request, recipe_batch=recipe_batch, claim_id=claim_id,
-                        deadline=deadline, on_dispatched=on_dispatched,
+                        deadline=deadline, on_dispatched=on_dispatched, on_pending=later,
                     ),
                     lambda early: self._route(early_data, None, (), deadline, early=early),
+                    (
+                        lambda answered: self._early_preflight(
+                            early, request, answered, deadline,
+                            has_recipe_search=recipe_search is not None,
+                        )
+                    ) if self.early_preflight and (recipe_lookup or recipe_search) else None,
                 )
             elif recipe_batch is not None:
                 semantic = self.proof_runtime.semantic_recipe_input(
                     request, recipe_batch=recipe_batch, claim_id=claim_id, deadline=deadline,
+                    on_pending=later,
                 )
             if semantic is not None:
                 if semantic.answer is not None:
@@ -189,14 +230,7 @@ class ChatRuntime:
             images = chat_image_urls(request.get("chat_images", []))
             route, session = routed or self._route(data, materials, images, deadline)
             _validate_route(route)
-            evidence["chat_route"] = {
-                "schema_version": "pals.chat-route.v1",
-                "input_sha256": input_sha,
-                "model_role": "chat_intent",
-                "model": INTENT_MODEL,
-                "session_id": session,
-                **route,
-            }
+            evidence["chat_route"] = _route_evidence(input_sha, route, session)
             if route["route"] == "needs_input":
                 if len(request["context_turns"]) >= MAX_ROUNDS:
                     return ProofReuseResult(
@@ -218,28 +252,7 @@ class ChatRuntime:
                     )
                 # The legacy proof branch remains fail-closed and sees every actual image,
                 # including its independent answer review. No text-only image fallback.
-                bound_request = {
-                    "statement": request["statement"],
-                    "context_turns": request["context_turns"],
-                    "chat_history": request.get("chat_history", []),
-                    "attachment_ids": request.get(
-                        "attachment_ids", [item["id"] for item in request.get("chat_images", [])]
-                    ),
-                    "generation_model": request.get("generation_model", RELEASE_MODEL),
-                }
-                generation_context = {
-                    "generation_model": bound_request["generation_model"],
-                    "chat_route": evidence["chat_route"],
-                }
-                if "generation_reasoning_effort" in request:
-                    effort = request["generation_reasoning_effort"]
-                    bound_request["generation_reasoning_effort"] = effort
-                    generation_context["generation_reasoning_effort"] = effort
-                with linked_chat_scope(
-                    generation_context,
-                    {"request": bound_request, "attachments": request.get("chat_images", []),
-                     "chat_route": evidence["chat_route"]},
-                ):
+                with _lean_scope(request, evidence["chat_route"]), early_preflight_scope(early):
                     result = self.proof_runtime.answer(
                         request,
                         recipe_lookup,
@@ -256,6 +269,24 @@ class ChatRuntime:
             return ProofReuseResult("failed", None, None, "chat_provider_unavailable", evidence)
         except (ValueError, TypeError, KeyError, RecursionError):
             return ProofReuseResult("failed", None, None, "chat_invalid_response", evidence)
+
+    def _early_preflight(
+        self, early: EarlyPreflight, request: dict[str, Any], routed: tuple[dict[str, Any], str],
+        deadline: float, *, has_recipe_search: bool,
+    ) -> None:
+        """Make the lean preflight now, bound to the same route as the serial step will use."""
+        try:
+            route, session = routed
+            _validate_route(route)
+            if route["route"] != "lean":
+                return
+            evidence = _route_evidence(chat_input_sha256(request), route, session)
+            with _lean_scope(request, evidence):
+                self.proof_runtime.early_preflight(
+                    early, request, deadline=deadline, has_recipe_search=has_recipe_search,
+                )
+        except Exception:  # noqa: BLE001 - the serial path reports the same problem
+            return
 
     def _route(
         self,
@@ -513,6 +544,66 @@ class ChatRuntime:
         if not isinstance(result, dict) or set(result) != set(schema["properties"]):
             raise ValueError("invalid chat response shape")
         return result, sessions[0]
+
+
+def _join_review(
+    finish: Callable[[], dict[str, Any]], result: ProofReuseResult | None
+) -> ProofReuseResult | None:
+    """Wait for the second judge. Its failure is the request's result, as the serial review's
+    would be; otherwise ``result`` gets the full review evidence."""
+    evidence: dict[str, Any] = {
+        "schema_version": "pals.proof-reuse-assessment.v1", "phase": "recipe_semantic_review",
+    }
+    try:
+        review = finish()
+    except SemanticReuseError as error:
+        return ProofReuseResult("failed", None, None, error.code, evidence)
+    except OpenAIError as error:
+        evidence["provider_failure"] = error.private_diagnostics
+        return ProofReuseResult("failed", None, None, "chat_provider_unavailable", evidence)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return ProofReuseResult("failed", None, None, "chat_invalid_response", evidence)
+    if result is None:
+        return None
+    return replace(result, private_evidence={**result.private_evidence, **review})
+
+
+def _route_evidence(input_sha: str, route: dict[str, Any], session: str) -> dict[str, Any]:
+    return {
+        "schema_version": "pals.chat-route.v1",
+        "input_sha256": input_sha,
+        "model_role": "chat_intent",
+        "model": INTENT_MODEL,
+        "session_id": session,
+        **route,
+    }
+
+
+def _lean_scope(
+    request: dict[str, Any], route_evidence: dict[str, Any]
+) -> AbstractContextManager[None]:
+    """The linked chat binding of the Lean branch, for its serial and its early calls."""
+    bound_request = {
+        "statement": request["statement"],
+        "context_turns": request["context_turns"],
+        "chat_history": request.get("chat_history", []),
+        "attachment_ids": request.get(
+            "attachment_ids", [item["id"] for item in request.get("chat_images", [])]
+        ),
+        "generation_model": request.get("generation_model", RELEASE_MODEL),
+    }
+    context = {
+        "generation_model": bound_request["generation_model"], "chat_route": route_evidence,
+    }
+    if "generation_reasoning_effort" in request:
+        effort = request["generation_reasoning_effort"]
+        bound_request["generation_reasoning_effort"] = effort
+        context["generation_reasoning_effort"] = effort
+    return linked_chat_scope(
+        context,
+        {"request": bound_request, "attachments": request.get("chat_images", []),
+         "chat_route": route_evidence},
+    )
 
 
 def _request_data(request: dict[str, Any]) -> dict[str, Any]:
