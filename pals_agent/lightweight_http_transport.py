@@ -28,8 +28,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from multiprocessing.connection import Connection
 from typing import Any, BinaryIO, cast
 
@@ -115,6 +116,7 @@ def _packet(
     body: bytes | None,
     timeout: float,
     maximum: int,
+    stream: bool = False,
 ) -> bytes:
     _need(
         type(method) is str
@@ -140,6 +142,7 @@ def _packet(
                 "body": base64.b64encode(body).decode("ascii") if body is not None else None,
                 "socket_timeout": timeout,
                 "ssl_cert_file": ca,
+                **({"stream": True} if stream else {}),
             },
         }
     )
@@ -160,7 +163,8 @@ def _read_request(raw: bytes) -> tuple[dict[str, Any], int]:
     request = packet["request"]
     _need(
         type(request) is dict
-        and set(request)
+        and request.get("stream", True) is True
+        and set(request) - {"stream"}
         == {
             "method",
             "url",
@@ -203,6 +207,12 @@ class _JsonConnection:
 
     def send(self, value: tuple[Any, ...]) -> None:
         _need(not self.sent and type(value) is tuple and len(value) > 0)
+        if value[0] == "delta":
+            # One line per delta, ahead of the single result, which has no newline.
+            _need(len(value) == 2 and type(value[1]) is str and self.request.get("stream") is True)
+            sys.stdout.buffer.write(_encode({"delta": value[1]}) + b"\n")
+            sys.stdout.buffer.flush()
+            return
         self.sent = True
         if value[0] == "response":
             _need(
@@ -249,6 +259,7 @@ def _exchange(
     payload: bytes,
     deadline: float,
     stdout_limit: int,
+    on_delta: Callable[[str], None] | None = None,
 ) -> bytes:
     streams = cast(tuple[BinaryIO, BinaryIO, BinaryIO], (child.stdin, child.stdout, child.stderr))
     output = bytearray()
@@ -285,6 +296,8 @@ def _exchange(
                             stream.close()
                         elif name == "stdout":
                             output.extend(chunk)
+                            if on_delta is not None:
+                                _take_deltas(output, on_delta)
                             if len(output) > stdout_limit:
                                 raise HttpTransportError(
                                     "HTTP helper output exceeded its byte limit"
@@ -307,6 +320,20 @@ def _exchange(
     if child.returncode != 0:
         raise HttpTransportError("HTTP helper failed")
     return bytes(output)
+
+
+def _take_deltas(output: bytearray, on_delta: Callable[[str], None]) -> None:
+    """Remove the complete delta lines from ``output``, leaving the (unfinished) result."""
+    end = output.rfind(b"\n")
+    if end < 0:
+        return
+    lines = bytes(output[:end]).split(b"\n")
+    del output[: end + 1]
+    for line in lines:
+        text = _decode(line).get("delta")
+        _need(type(text) is str)
+        with suppress(Exception):
+            on_delta(cast(str, text))
 
 
 # Static module entry in the same immutable installed image. Request values and CA
@@ -423,6 +450,8 @@ def _response(raw: bytes, maximum: int) -> HttpResponse:
 class LightweightHttpTransport:
     max_response_bytes: int = MAX_HTTP_RESPONSE_BYTES
     spares: int = 0
+    # Set by ``streaming``: the request reads an event stream and reports each text delta.
+    on_delta: Callable[[str], None] | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if (
@@ -434,6 +463,10 @@ class LightweightHttpTransport:
             raise ValueError("spares must fit the process budget")
         if os.name != "posix":
             raise ValueError("lightweight HTTP pipes require POSIX")
+
+    def streaming(self, on_delta: Callable[[str], None]) -> LightweightHttpTransport:
+        """This transport for a ``stream: true`` request: same deadline and final response."""
+        return replace(self, on_delta=on_delta)
 
     def request(
         self,
@@ -448,11 +481,16 @@ class LightweightHttpTransport:
         deadline = time.monotonic() + timeout
         child: subprocess.Popen[bytes] | None = None
         try:
-            payload = _packet(method, url, headers, body, timeout, self.max_response_bytes)
+            payload = _packet(
+                method, url, headers, body, timeout, self.max_response_bytes,
+                stream=self.on_delta is not None,
+            )
             if time.monotonic() >= deadline:
                 raise HttpDeadlineExceeded("HTTP request exceeded its hard deadline")
             child = _take_child(self.spares, deadline)
-            raw = _exchange(child, payload, deadline, _response_limit(self.max_response_bytes))
+            raw = _exchange(
+                child, payload, deadline, _response_limit(self.max_response_bytes), self.on_delta
+            )
             response = _response(raw, self.max_response_bytes)
             if time.monotonic() >= deadline:
                 raise HttpDeadlineExceeded("HTTP request exceeded its hard deadline")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import random
 import time
@@ -9,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
+from pals_agent import lean_stream
 from pals_agent.http_transport import (
     HardDeadlineHttpError,
     HardDeadlineHttpTransport,
@@ -35,6 +37,7 @@ from pals_agent.usage import report_usage
 _RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _MAX_RETRY_AFTER_SECONDS = 10.0
 _MIN_RETRY_WINDOW_SECONDS = 5.0
+_logger = logging.getLogger(__name__)
 
 
 class OpenAIError(RuntimeError):
@@ -168,8 +171,9 @@ class OpenAIResponsesClient:
                 raise _transport_failure(error, attempts=1) from None
             tries = 1
         else:
-            response, tries = self._post_with_retry(
-                endpoint=endpoint, headers=headers, data=data, timeout=timeout
+            response, tries = self._post(
+                payload=payload, data=data, endpoint=endpoint, headers=headers, timeout=timeout,
+                shown=lean_stream.active_call() if response_schema is None else None,
             )
         if not 200 <= response.status_code < 300:
             raise OpenAIError(
@@ -343,8 +347,40 @@ class OpenAIResponsesClient:
         except Exception:  # noqa: BLE001
             return
 
+    def _post(
+        self, *, payload: dict[str, Any], data: bytes, endpoint: str, headers: dict[str, str],
+        timeout: float, shown: lean_stream.LeanCall | None,
+    ) -> tuple[HttpResponse, int]:
+        """``_post_with_retry``, streamed when the call's text is to be shown while it is written.
+
+        The streamed response carries the same final body, so everything after it is unchanged.
+        A refused streaming request (400/403: not generated, not billed) is sent once unstreamed.
+        """
+        opener = getattr(self.transport, "streaming", None)
+        transport = opener(shown.delta) if shown is not None and callable(opener) else None
+        if shown is None or transport is None:
+            return self._post_with_retry(
+                endpoint=endpoint, headers=headers, data=data, timeout=timeout
+            )
+        started = time.monotonic()
+        response, tries = self._post_with_retry(
+            endpoint=endpoint, headers=headers,
+            data=json.dumps({**payload, "stream": True}).encode("utf-8"), timeout=timeout,
+            transport=transport, before_attempt=shown.restart,
+        )
+        remaining = timeout - (time.monotonic() - started)
+        if response.status_code not in {400, 403} or remaining <= 0:
+            return response, tries
+        _logger.warning("openai_stream_refused status=%d", response.status_code)
+        response, more = self._post_with_retry(
+            endpoint=endpoint, headers=headers, data=data, timeout=remaining
+        )
+        return response, tries + more
+
     def _post_with_retry(
-        self, *, endpoint: str, headers: dict[str, str], data: bytes, timeout: float
+        self, *, endpoint: str, headers: dict[str, str], data: bytes, timeout: float,
+        transport: HttpTransport | None = None,
+        before_attempt: Callable[[], None] | None = None,
     ) -> tuple[HttpResponse, int]:
         """Retry transient failures inside the caller's one wall-clock budget.
 
@@ -356,8 +392,10 @@ class OpenAIResponsesClient:
         while True:
             attempts += 1
             remaining = timeout - (time.monotonic() - started)
+            if before_attempt is not None:
+                before_attempt()
             try:
-                response = self.transport.request(
+                response = (transport or self.transport).request(
                     method="POST", url=endpoint, headers=headers, body=data,
                     timeout_seconds=timeout if attempts == 1 else remaining,
                 )
