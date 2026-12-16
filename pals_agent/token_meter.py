@@ -65,6 +65,25 @@ _on_permit: ContextVar[Callable[[], None] | None] = ContextVar(
 )
 
 
+_background: ContextVar[dict[str, str] | None] = ContextVar(
+    "pals_token_background_calls", default=None
+)
+
+
+@contextmanager
+def background_calls(completed: dict[str, str]) -> Iterator[None]:
+    """Keep calls made beside the main flow out of its QA bookkeeping.
+
+    A completed call of this context goes to ``completed`` instead of ``completed_calls`` and
+    ``last_call_id``, so it cannot be mistaken for the main flow's QA call. ``publish`` adds it.
+    """
+    token = _background.set(completed)
+    try:
+        yield
+    finally:
+        _background.reset(token)
+
+
 @contextmanager
 def permit_observer(callback: Callable[[], None]) -> Iterator[None]:
     """Call ``callback`` once each permit requested in this context has been granted."""
@@ -202,10 +221,47 @@ class TokenMeter:
     )
     _deferred_failed: bool = field(default=False, init=False, repr=False, compare=False)
     _closed: bool = field(default=False, init=False, repr=False, compare=False)
+    # Calls still running beside the main flow; their permits reserve budget until they finish.
+    _held: list[Future[Any]] = field(default_factory=list, init=False, repr=False, compare=False)
 
     def snapshot_completed_calls(self) -> dict[str, str]:
         with self._state_lock:
             return dict(self.completed_calls)
+
+    def hold(self, *futures: Future[Any]) -> None:
+        """Register permitted calls the main flow no longer waits for."""
+        with self._state_lock:
+            self._held.extend(futures)
+
+    def publish(self, completed: dict[str, str]) -> None:
+        with self._state_lock:
+            self.completed_calls.update(completed)
+
+    def _record_completion(self, call_id: str, role: str) -> None:
+        completed = _background.get()
+        with self._state_lock:
+            if completed is None:
+                self.completed_calls[call_id] = role
+                self.last_call_id = call_id
+            else:
+                completed[call_id] = role
+
+    def _permit(self, payload: dict[str, Any], deadline: float) -> None:
+        """Ask for a permit. A budget refusal while held calls still reserve budget is asked
+        once more after they are accounted, which is the state the serial order would see."""
+        for retry in (False, True):
+            try:
+                self.api.permit_token_call(payload, timeout_seconds=self._remaining(deadline))
+                return
+            except PalsApiError as error:
+                if not (error.status_code == 402 and error.error_code == "token_budget_exceeded"):
+                    raise
+                with self._state_lock:
+                    held = list(self._held)
+                if retry or not held or _optional.get():
+                    raise TokenBudgetExceededError("token_budget_exceeded") from None
+                wait(held, timeout=max(0.0, min(deadline, self.deadline) - time.monotonic()))
+                self.wait_pending()
 
     def __post_init__(self) -> None:
         for value in (self.operation_id, self.request_id, self.claim_id):
@@ -531,23 +587,18 @@ class TokenMeter:
                 # wait too, although their own writes stay inline. The wait overlaps the token
                 # count above.
                 self.wait_pending()
-            try:
-                self.api.permit_token_call(
-                    dict(
-                        binding,
-                        model=model,
-                        model_role=current_role(),
-                        price_snapshot_id=snapshot,
-                        input_token_bound=input_bound,
-                        output_token_bound=output_bound,
-                        payload_sha256=hashlib.sha256(data).hexdigest(),
-                    ),
-                    timeout_seconds=self._remaining(deadline),
-                )
-            except PalsApiError as error:
-                if error.status_code == 402 and error.error_code == "token_budget_exceeded":
-                    raise TokenBudgetExceededError("token_budget_exceeded") from None
-                raise
+            self._permit(
+                dict(
+                    binding,
+                    model=model,
+                    model_role=current_role(),
+                    price_snapshot_id=snapshot,
+                    input_token_bound=input_bound,
+                    output_token_bound=output_bound,
+                    payload_sha256=hashlib.sha256(data).hexdigest(),
+                ),
+                deadline,
+            )
             permitted = True
             observer = _on_permit.get()
             if observer is not None:
@@ -639,9 +690,7 @@ class TokenMeter:
             if defer:
                 # Provisional: the writes below must succeed before settlement, or the request
                 # fails (``join``). Callers that bind a QA call read these right after the call.
-                with self._state_lock:
-                    self.completed_calls[call_id] = role
-                    self.last_call_id = call_id
+                self._record_completion(call_id, role)
                 if atomic:
                     # The local record is made now; its API write is kept only for a lost write.
                     report_provider_usage(acknowledged=True)
@@ -663,9 +712,7 @@ class TokenMeter:
             write_accounting()
             if atomic:
                 report_provider_usage(acknowledged=True)
-            with self._state_lock:
-                self.completed_calls[call_id] = role
-                self.last_call_id = call_id
+            self._record_completion(call_id, role)
             return response
         except Exception as error:
             fail(error)

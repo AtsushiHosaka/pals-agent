@@ -6,7 +6,7 @@ import hashlib
 import re
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from typing import Any
@@ -34,7 +34,7 @@ from pals_agent.recipe_semantic_contract import (
     uuid,
 )
 from pals_agent.runtime_latency import latency_stage
-from pals_agent.token_meter import active_token_meter, permit_observer
+from pals_agent.token_meter import active_token_meter, background_calls, permit_observer
 from pals_agent.usage import capture_usage
 
 RecipeBatch = Callable[[], dict[str, Any]]
@@ -62,8 +62,14 @@ def attempt(
     *,
     deadline: float,
     on_dispatched: Callable[[], None] | None = None,
+    on_pending: Callable[[Callable[[], dict[str, Any]]], None] | None = None,
 ) -> SemanticAttempt | None:
-    """Both real calls inspect the same ranked window; ranking never admits a match."""
+    """Both real calls inspect the same ranked window; ranking never admits a match.
+
+    With ``on_pending``, one judge's non-reuse returns at once (the verdict is then fixed) with
+    empty evidence, and hands the caller a function it must call before using the result: it
+    waits for the other judge, raises what the serial call would raise, and returns the evidence.
+    """
     if not fresh_plain_request(request):
         return None
     if time.monotonic() >= deadline:
@@ -158,72 +164,112 @@ def attempt(
 
     if on_dispatched is not None and active_token_meter() is None:
         on_dispatched()  # no permits to wait for
+    def combine(assessment: dict[str, Any], review: dict[str, Any]) -> SemanticAttempt:
+        if any(
+            assessment[key] == review[key]
+            for key in (
+                "session_id",
+                "call_id",
+                "provider_request_id",
+            )
+        ):
+            raise SemanticReuseError("proof_reuse_invalid_response")
+        selected = consensus(assessment["result"], review["result"], batch, known)
+        diagnostic = {
+            "batch_sha256": batch["batch_sha256"],
+            "assessment": assessment,
+            "review": review,
+        }
+        if selected is None:
+            return SemanticAttempt(None, {"recipe_semantic_attempt": diagnostic})
+        pins = {
+            key: selected[key]
+            for key in (
+                "entry_sha256",
+                "lean_sha256",
+                "answer_sha256",
+                "compiler_receipt_sha256",
+                "toolchain_sha256",
+            )
+        }
+        receipt = {
+            "schema_version": "pals.recipe-semantic-correspondence.v1",
+            "request_id": request["id"],
+            "claim_id": claim_id,
+            "request_revision": request["revision"],
+            "request_context_sha256": batch["request_context_sha256"],
+            "batch_sha256": batch["batch_sha256"],
+            **pins,
+            "target_sha256": hashlib.sha256(selected["target_source"].encode()).hexdigest(),
+            "assessment": assessment,
+            "review": review,
+        }
+        lean = {
+            "source": "catalog",
+            **pins,
+            "recipe_id": selected["recipe_id"],
+            "recipe_revision": selected["recipe_revision"],
+        }
+        return SemanticAttempt(
+            {
+                "text": selected["answer"], "evidence_kind": "lean_catalog", "sources": [],
+                "lean": lean,
+            },
+            {
+                "schema_version": "pals.proof-reuse-assessment.v1",
+                "phase": "recipe_semantic_review",
+                "lean_route": "catalog_reuse_semantic",
+                "recipe_semantic_correspondence": receipt,
+                "applied_conventions": [
+                    {"id": key, "choice": known[key]}
+                    for key in applied_conventions(assessment["result"], review["result"])
+                ],
+                "token_qa": {
+                    "approved": True,
+                    "answer_sha256": selected["answer_sha256"],
+                    "call_id": review["call_id"],
+                },
+            },
+        )
+
+    calls: dict[str, str] = {}
+
+    def run(position: str) -> dict[str, Any]:
+        if on_pending is None:
+            return judge(position)
+        with background_calls(calls):
+            return judge(position)
+
     # Separate Context objects preserve the role, image, billing and reporter
-    # boundaries. Pool shutdown joins BOTH requests and their receipts on error.
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pals-semantic-recipe") as pool:
-        left = pool.submit(copy_context().run, judge, "assessment")
-        right = pool.submit(copy_context().run, judge, "review")
-        assessment, review = left.result(), right.result()
-    if any(
-        assessment[key] == review[key]
-        for key in (
-            "session_id",
-            "call_id",
-            "provider_request_id",
+    # boundaries. ``finish`` joins BOTH requests and their receipts, also on error.
+    pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pals-semantic-recipe")
+    left: Future[dict[str, Any]] = pool.submit(copy_context().run, run, "assessment")
+    right: Future[dict[str, Any]] = pool.submit(copy_context().run, run, "review")
+
+    def finish() -> SemanticAttempt:
+        try:
+            return combine(left.result(), right.result())
+        finally:
+            pool.shutdown(wait=True)
+            meter = active_token_meter()
+            if meter is not None:
+                meter.publish(calls)
+
+    if on_pending is None:
+        return finish()
+    done, running = wait((left, right), return_when=FIRST_COMPLETED)
+    meter = active_token_meter()
+    # Both permits must be granted: the other judge keeps its place in the budget.
+    if (
+        running
+        and (meter is None or len(admitted) == len(_ROLES))
+        and any(
+            future.exception() is None and future.result()["result"]["action"] != "reuse"
+            for future in done
         )
     ):
-        raise SemanticReuseError("proof_reuse_invalid_response")
-    selected = consensus(assessment["result"], review["result"], batch, known)
-    diagnostic = {
-        "batch_sha256": batch["batch_sha256"],
-        "assessment": assessment,
-        "review": review,
-    }
-    if selected is None:
-        return SemanticAttempt(None, {"recipe_semantic_attempt": diagnostic})
-    pins = {
-        key: selected[key]
-        for key in (
-            "entry_sha256",
-            "lean_sha256",
-            "answer_sha256",
-            "compiler_receipt_sha256",
-            "toolchain_sha256",
-        )
-    }
-    receipt = {
-        "schema_version": "pals.recipe-semantic-correspondence.v1",
-        "request_id": request["id"],
-        "claim_id": claim_id,
-        "request_revision": request["revision"],
-        "request_context_sha256": batch["request_context_sha256"],
-        "batch_sha256": batch["batch_sha256"],
-        **pins,
-        "target_sha256": hashlib.sha256(selected["target_source"].encode()).hexdigest(),
-        "assessment": assessment,
-        "review": review,
-    }
-    lean = {
-        "source": "catalog",
-        **pins,
-        "recipe_id": selected["recipe_id"],
-        "recipe_revision": selected["recipe_revision"],
-    }
-    return SemanticAttempt(
-        {"text": selected["answer"], "evidence_kind": "lean_catalog", "sources": [], "lean": lean},
-        {
-            "schema_version": "pals.proof-reuse-assessment.v1",
-            "phase": "recipe_semantic_review",
-            "lean_route": "catalog_reuse_semantic",
-            "recipe_semantic_correspondence": receipt,
-            "applied_conventions": [
-                {"id": key, "choice": known[key]}
-                for key in applied_conventions(assessment["result"], review["result"])
-            ],
-            "token_qa": {
-                "approved": True,
-                "answer_sha256": selected["answer_sha256"],
-                "call_id": review["call_id"],
-            },
-        },
-    )
+        if meter is not None:
+            meter.hold(*running)
+        on_pending(lambda: finish().evidence)
+        return SemanticAttempt(None, {})
+    return finish()
