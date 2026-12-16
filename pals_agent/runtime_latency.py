@@ -27,7 +27,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -396,6 +396,11 @@ class TimedTransport:
     def __post_init__(self) -> None:
         if self.service not in {"api", "provider"}:
             raise ValueError("timing transport classification configuration invalid")
+
+    def streaming(self, on_delta: Callable[[str], None]) -> TimedTransport | None:
+        """The delegate's streaming form with the same timing; None when it has none."""
+        opener = getattr(self.delegate, "streaming", None)
+        return replace(self, delegate=opener(on_delta)) if callable(opener) else None
 
     def request(
         self,

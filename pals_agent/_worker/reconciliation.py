@@ -7,10 +7,10 @@ every name.
 from __future__ import annotations
 
 import hashlib
-from contextlib import suppress
+from contextlib import AbstractContextManager, nullcontext, suppress
 from typing import Any
 
-from pals_agent import step_timing
+from pals_agent import lean_stream, step_timing
 from pals_agent._worker import facade as _api
 from pals_agent._worker.candidates import _candidate_poll_delay, _compile_settlement_in_flight
 from pals_agent._worker.constants import (
@@ -51,6 +51,22 @@ class _ReconciliationMixin(_ExplanationJobsMixin):
                 send(proof_job_id=proof_job_id, claim_id=claim_id, **preview)
         except Exception:  # noqa: BLE001 - a preview must never affect the job
             return
+
+    def _lean_stream_scope(
+        self, *, proof_job_id: str, claim_id: str
+    ) -> AbstractContextManager[None]:
+        """Show a direct proof's Lean while it is written (PALS_PROGRESS_PREVIEW_STREAM_ENABLED)."""
+        if not (
+            getattr(self.settings, "progress_preview_enabled", False)
+            and getattr(self.settings, "progress_preview_stream_enabled", False)
+        ):
+            return nullcontext()
+        return lean_stream.publish_scope(
+            lambda lean_code: self._send_progress_preview(
+                proof_job_id=proof_job_id, claim_id=claim_id, status="proving",
+                raw={}, lean_code=lean_code, language="lean",
+            )
+        )
 
     def _recover_candidate_import(
         self, *, proof_job_id: str, candidate_id: str, claim_id: str,

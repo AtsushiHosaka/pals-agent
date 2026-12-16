@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import multiprocessing
 import os
@@ -7,7 +8,7 @@ import ssl
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from multiprocessing.connection import Connection
 from typing import Any, Protocol, cast
 from urllib.error import HTTPError
@@ -21,6 +22,10 @@ from urllib.request import (
 )
 
 MAX_HTTP_RESPONSE_BYTES = 1_048_576
+# An event stream repeats a few envelope bytes per token, so its raw size is far above the final
+# response's; only the final response is held to the response limit.
+_EVENT_STREAM_BYTES_PER_RESPONSE_BYTE = 32
+_TERMINAL_EVENTS = frozenset({"response.completed", "response.incomplete", "response.failed"})
 
 
 class HardDeadlineHttpError(RuntimeError):
@@ -74,12 +79,18 @@ class _ProcessContext(Protocol):
 class HardDeadlineHttpTransport:
     max_response_bytes: int = MAX_HTTP_RESPONSE_BYTES
     process_start_method: str = "spawn"
+    # Set by ``streaming``: the request reads an event stream and reports each text delta.
+    on_delta: Callable[[str], None] | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.max_response_bytes) is not int or self.max_response_bytes < 1:
             raise ValueError("max_response_bytes must be a positive integer")
         if self.process_start_method not in {"spawn", "forkserver", "fork"}:
             raise ValueError("unsupported HTTP helper process start method")
+
+    def streaming(self, on_delta: Callable[[str], None]) -> HardDeadlineHttpTransport:
+        """This transport for a ``stream: true`` request: same deadline and final response."""
+        return replace(self, on_delta=on_delta)
 
     def request(
         self,
@@ -115,13 +126,21 @@ class HardDeadlineHttpTransport:
                     "socket_timeout": timeout,
                     # Explicitly forward trust for forkserver helpers started before bootstrap.
                     "ssl_cert_file": os.environ.get("SSL_CERT_FILE") or None,
+                    **({"stream": True} if self.on_delta is not None else {}),
                 }
             )
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not parent_connection.poll(remaining):
-                _terminate_and_reap(process)
-                raise HttpDeadlineExceeded("HTTP request exceeded its hard deadline")
-            message = parent_connection.recv()
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not parent_connection.poll(remaining):
+                    _terminate_and_reap(process)
+                    raise HttpDeadlineExceeded("HTTP request exceeded its hard deadline")
+                message = parent_connection.recv()
+                if self.on_delta is None or not (
+                    isinstance(message, tuple) and len(message) == 2 and message[0] == "delta"
+                ):
+                    break
+                with suppress(Exception):
+                    self.on_delta(message[1])
             remaining = deadline - time.monotonic()
             process.join(max(0.0, remaining))
             if process.is_alive() or time.monotonic() >= deadline:
@@ -173,6 +192,7 @@ def _http_helper(connection: Connection, max_response_bytes: int) -> None:
         body = message.get("body")
         socket_timeout = message.get("socket_timeout")
         ssl_cert_file = message.get("ssl_cert_file")
+        stream = message.get("stream") is True
         if (
             not isinstance(method, str)
             or not isinstance(url, str)
@@ -203,10 +223,17 @@ def _http_helper(connection: Connection, max_response_bytes: int) -> None:
         try:
             with opener.open(request, timeout=socket_timeout) as response:
                 status_code = response.status
-                response_body = response.read(max_response_bytes + 1)
                 response_headers = tuple(
                     (str(name), str(value)) for name, value in response.headers.items()
                 )
+                if (
+                    stream
+                    and status_code == 200
+                    and response.headers.get_content_type() == "text/event-stream"
+                ):
+                    response_body = _relay_event_stream(response, connection, max_response_bytes)
+                else:
+                    response_body = response.read(max_response_bytes + 1)
         except HTTPError as exc:
             status_code = exc.code
             response_body = exc.read(max_response_bytes + 1)
@@ -222,6 +249,34 @@ def _http_helper(connection: Connection, max_response_bytes: int) -> None:
             connection.send(("transport_error",))
     finally:
         connection.close()
+
+
+def _relay_event_stream(response: Any, connection: Connection, max_response_bytes: int) -> bytes:
+    """Forward output text deltas; return the final response object as a non-streamed body.
+
+    A stream that ends, errors or breaks before its terminal event raises: a transport failure,
+    exactly like a connection lost while reading a non-streamed body. A stream over the raw limit
+    returns an over-long body, which the caller reports as too large.
+    """
+    limit = max_response_bytes * _EVENT_STREAM_BYTES_PER_RESPONSE_BYTE
+    total = 0
+    while True:
+        line = response.readline(limit - total + 1)
+        total += len(line)
+        if total > limit:
+            return bytes(max_response_bytes + 1)
+        if not line.endswith(b"\n"):
+            raise ValueError("event stream ended before its terminal event")
+        if not line.startswith(b"data:") or line[5:].strip() == b"[DONE]":
+            continue
+        event = json.loads(line[5:])
+        kind = event.get("type")
+        if kind == "response.output_text.delta" and isinstance(event.get("delta"), str):
+            connection.send(("delta", event["delta"]))
+        elif kind in _TERMINAL_EVENTS and isinstance(event.get("response"), dict):
+            return json.dumps(event["response"], ensure_ascii=False).encode("utf-8")
+        elif kind == "error":
+            raise ValueError("event stream reported an error")
 
 
 def _terminate_and_reap(process: multiprocessing.Process) -> None:

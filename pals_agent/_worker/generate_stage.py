@@ -224,7 +224,7 @@ class _GenerateStageMixin(_ReviewStageMixin):
                     else time.monotonic() + (generation.lease_deadline - self.monotonic())
                 ),
                 should_stop=self.stop_requested,
-            ):
+            ), self._lean_stream_scope(proof_job_id=proof_job_id, claim_id=claim_id):
                 run_result = pipeline.run_statement(**run_kwargs)
         except OpenMathStructuringError:
             on_status(
