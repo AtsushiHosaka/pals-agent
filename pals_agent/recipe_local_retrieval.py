@@ -17,15 +17,17 @@ from typing import Any
 K = 5
 
 # Catalog text writes LaTeX where a question often types the symbol, or the reverse.
+# fmt: off
 _SYMBOLS = {
     "sqrt": "√", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "ne": "≠",
-    "pi": "π", "to": "→", "infty": "∞", "sum": "Σ", "int": "∫", "in": "∈", "circ": "∘",
-    "cdot": "·", "times": "×", "alpha": "α", "beta": "β", "varepsilon": "ε", "epsilon": "ε",
-    "delta": "δ", "theta": "θ", "lambda": "λ", "forall": "∀", "exists": "∃",
-    "cdots": "…", "ldots": "…", "dots": "…", "quad": " ", "qquad": " ",
-    "mathbb": "", "mathrm": "", "mathcal": "", "mathbf": "", "text": "",
-    "left": "", "right": "", "operatorname": "",
+    "pi": "π", "to": "→", "rightarrow": "→", "mapsto": "→", "infty": "∞", "sum": "Σ",
+    "int": "∫", "in": "∈", "circ": "∘", "cdot": "·", "times": "×", "alpha": "α", "beta": "β",
+    "varepsilon": "ε", "epsilon": "ε", "delta": "δ", "theta": "θ", "lambda": "λ",
+    "forall": "∀", "exists": "∃", "cdots": "…", "ldots": "…", "dots": "…", "quad": " ",
+    "qquad": " ", "mathbb": "", "mathrm": "", "mathcal": "", "mathbf": "", "text": "",
+    "textrm": "", "left": "", "right": "", "operatorname": "", "displaystyle": "",
 }
+# fmt: on
 
 
 _LETTERS = "a-zぁ-んァ-ヶー一-龠々"
