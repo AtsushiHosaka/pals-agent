@@ -28,6 +28,9 @@ _SYMBOLS = {
 }
 
 
+_LETTERS = "a-zぁ-んァ-ヶー一-龠々"
+
+
 def _normalize(text: str) -> str:
     # NFKC turns a superscript two into a plain digit, so spell the power out first.
     text = unicodedata.normalize("NFKC", text.replace("²", "^2"))
@@ -35,9 +38,8 @@ def _normalize(text: str) -> str:
     text = re.sub(r"\\([A-Za-z]+)", lambda m: _SYMBOLS.get(m[1], m[1]), text)
     text = re.sub(r"\\[,;!:{}]|[${}]", "", text)
     text = " ".join(text.casefold().split())
-    # Drop spaces inside formulas and Japanese text; keep those next to a Latin letter,
-    # which separate English words.
-    return re.sub(r"(?<![a-z]) (?![a-z])", "", text)
+    # Drop spaces inside formulas only; one next to a Latin or Japanese letter separates words.
+    return re.sub(rf"(?<![{_LETTERS}]) (?![{_LETTERS}])", "", text)
 
 
 def _features(text: str) -> collections.Counter[str]:

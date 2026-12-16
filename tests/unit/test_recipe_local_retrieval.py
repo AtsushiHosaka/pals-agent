@@ -78,6 +78,7 @@ def test_latex_and_typed_symbols_normalize_to_the_same_text(written, typed):
 
 def test_spaces_between_english_words_are_kept_for_ranking():
     assert _normalize("Why  is it\nconvex?") == "why is it convex?"
+    assert _normalize("$x^2$ は連続") == "x^2 は連続"
 
 
 def test_typed_radical_reaches_the_latex_entry():
