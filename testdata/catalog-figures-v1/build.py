@@ -1,6 +1,9 @@
 """Bind figures.yaml to the exact answer bytes of its cards and write recipe-figures-v1.json.
 
-Usage: build.py CARDS_DIR. Copy the result to pals-api `app/domain/recipe_figures_v1.json`.
+STALE (pals-agent#159): the current registry is pals-api `app/domain/recipe_figures_v1.json` and
+differs from this directory's output. Do not copy the result there without reconciling them.
+
+Usage: build.py CARDS_DIR.
 A figure that names a point its answer does not mention is rejected here, before review.
 """
 

@@ -1,3 +1,7 @@
+# STALE (pals-agent#159): not the current registry. The current one is pals-api
+# app/domain/recipe_figures_v1.json, and answer digests here differ from it. Do not copy from this
+# directory; it stays only as test data for figure-call validation.
+#
 # Display-only figure calls for catalog answers, by Recipe ID. build.py binds each call to the exact
 # answer bytes of its card. A template fits a card only when its slots name the card's own points.
 schema_version: pals.catalog-figure-source.v1
