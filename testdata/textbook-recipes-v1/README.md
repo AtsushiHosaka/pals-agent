@@ -10,7 +10,7 @@ indexed or published, so none of them is retrievable in any deployment.
 | File | Content |
 |---|---|
 | `cards/<domain>.jsonl` | One card per line: statement, assumptions, quantifiers, conclusion, answer, proof outline, hard negative, Lean `target` and `proof` |
-| `publication.py` | Writes `pals.recipe-authoring-manifest.v1` files for chosen ids, with the toolchain binding of `requested-math-seeds-v1` |
+| `publication.py` | Writes `pals.recipe-authoring-manifest.v1` files for chosen ids, with the toolchain binding of `requested-math-seeds-v1`; `stored_answer(card)` is the answer text a search entry must store, so that `catalog-figures-v1` digests match |
 | `verify.py` | Compiles the exact materialized sources with the pinned Lean and audits axioms |
 | `verified.json` | SHA-256 of each materialized source that passed `verify.py` |
 

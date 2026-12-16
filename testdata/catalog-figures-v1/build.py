@@ -1,14 +1,14 @@
 """Bind figures.yaml to the exact answer bytes of its cards and write recipe-figures-v1.json.
 
-Usage: build.py CARDS_DIR. Copy the result to pals-api `app/domain/recipe_figures_v1.json`.
+Usage: build.py. Copy the result to pals-api `app/domain/recipe_figures_v1.json`.
 A figure that names a point its answer does not mention is rejected here, before review.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import yaml
@@ -17,24 +17,20 @@ from pals_agent.figure_calls import figure_labels, labels_occur_in, validate_fig
 
 HERE = Path(__file__).parent
 SCHEMA_VERSION = "pals.recipe-figures.v1"
+_SPEC = importlib.util.spec_from_file_location(
+    "textbook_publication", HERE.parent / "textbook-recipes-v1/publication.py"
+)
+publication = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(publication)
 
 
-def stored_answer(cards: Path, recipe_id: str) -> str:
-    prefix, domain, card_id = recipe_id.split(".")
-    if prefix != "textbook":
-        raise ValueError(f"{recipe_id}: unknown Recipe ID")
-    deck = yaml.safe_load((cards / f"{domain}.yaml").read_text())
-    card = next(card for card in deck if card["id"] == card_id)
-    # catalog.py seals `card["answer"].strip()` as the search entry's answer.
-    return card["answer"].strip()
-
-
-def build(cards: Path) -> dict:
+def build() -> dict:
+    cards = {card["id"]: card for card in publication.load_cards()}
     source = yaml.safe_load((HERE / "figures.yaml").read_text())
     rows = []
     for recipe_id, call in sorted(source["figures"].items()):
         validate_figure_call(call)
-        answer = stored_answer(cards, recipe_id)
+        answer = publication.stored_answer(cards[recipe_id])
         if not labels_occur_in(call, answer):
             missing = sorted(figure_labels(call))
             raise ValueError(f"{recipe_id}: a label of {missing} is not in the stored answer")
@@ -47,7 +43,7 @@ def build(cards: Path) -> dict:
 
 
 if __name__ == "__main__":
-    document = build(Path(sys.argv[1]))
+    document = build()
     target = HERE / "recipe-figures-v1.json"
     target.write_text(json.dumps(document, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
     print(f"{len(document['figures'])} figures")
