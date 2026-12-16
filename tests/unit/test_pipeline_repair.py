@@ -10,6 +10,8 @@ from pals_agent.artifacts import FileArtifactStore
 from pals_agent.models import (
     Diagnostic,
     RepairRoute,
+    RepairRouteAttemptEvidence,
+    RepairRouteSelectionError,
 )
 from pals_agent.pipeline import (
     ProofPipeline,
@@ -573,3 +575,49 @@ def test_pipeline_does_not_choose_repair_route_without_llm_selector(
     assert repairing_context["repair_route_selection_failed"] is True
     assert repairing_context["repair_route_attempt_outputs"] == []
     assert repairing_context["selector_attempts"] == []
+
+
+def test_a_failed_route_selection_resumes_the_repair_instead_of_ending_the_job(
+    tmp_path: Path,
+) -> None:
+    class FailingSelector(RepairingGenerator):
+        def select_repair_route(self, request, feedback):  # type: ignore[no-untyped-def]
+            raise RepairRouteSelectionError(
+                "selection failed",
+                selector_attempts=tuple(
+                    RepairRouteAttemptEvidence(
+                        attempt=number,
+                        outcome="transport_error",
+                        diagnostic_code="pals.repair_route_transport_error",
+                        route=None,
+                    )
+                    for number in (1, 2, 3)
+                ),
+            )
+
+    generator = FailingSelector()
+    pipeline = ProofPipeline(
+        generator=generator,
+        verifier=ContentAwareVerifier(),
+        artifact_store=FileArtifactStore(tmp_path),
+        draft_catalog=StatementSeedDraftCatalog(),
+        max_repair_attempts=1,
+    )
+    statuses: list[tuple[str, dict[str, object]]] = []
+
+    result = pipeline.run_statement(
+        statement="Every natural number plus zero is itself.",
+        formal_statement="theorem add_zero_nat (n : Nat) : n + 0 = n := by",
+        proof_job_id="job-1",
+        on_status=lambda state, diagnostics, uri, lean_code, context: statuses.append(
+            (state, context)
+        ),
+    )
+
+    assert result.state != "failed"
+    assert len(generator.feedback) == 1
+    repairing = next(context for state, context in statuses if state == "repairing")
+    # The shape the API accepts: one selected attempt that matches the route.
+    assert [item["outcome"] for item in repairing["selector_attempts"]] == ["selected"]
+    assert repairing["selector_attempts"][-1]["route"] == repairing["repair_route"]
+    assert "transport_error" in str(repairing["repair_route_rationale"])
