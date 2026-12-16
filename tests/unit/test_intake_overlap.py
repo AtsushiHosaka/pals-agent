@@ -18,7 +18,12 @@ from pals_agent.factory import token_count_prefetch_enabled, token_deferred_acco
 from pals_agent.http_transport import HttpResponse
 from pals_agent.openai import OpenAIResponsesClient
 from pals_agent.proof_request_worker import ProofRequestProcessor
-from pals_agent.token_meter import TokenMeter, TokenMeterError, token_meter_scope
+from pals_agent.token_meter import (
+    TokenMeter,
+    TokenMeterError,
+    optional_token_calls,
+    token_meter_scope,
+)
 from pals_agent.usage import usage_scope
 from tests.unit.test_chat_speculative_intent import Proof, Provider, body
 from tests.unit.test_recipe_semantic import NONREUSE, inputs
@@ -276,6 +281,17 @@ def test_next_permit_waits_for_the_previous_receipt_but_the_call_returns_first()
         assert events.index("receipt") < len(events) - 1 - events[::-1].index("permit")
         meter.join()
     assert events.count("receipt") == 2 and len(api.receipts) == 2 and not meter.failed
+
+
+def test_optional_permit_also_waits_for_the_previous_receipt():
+    events, api, _, meter, client = metered(deferred=True)
+    with usage_scope(lambda record: None), token_meter_scope(meter):
+        assert generate(client) == "answer"
+        with optional_token_calls():
+            assert generate(client, "別の命題") == "answer"
+        assert events.index("receipt") < len(events) - 1 - events[::-1].index("permit")
+        meter.join()
+    assert len(api.receipts) == 2 and not meter.failed
 
 
 def test_scope_exit_after_an_exception_waits_for_writes_and_leaves_no_thread():

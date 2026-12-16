@@ -525,10 +525,11 @@ class TokenMeter:
                         timeout_seconds=self._remaining(deadline),
                     )
                     input_bound = self._counted(count_response)
-            if defer:
+            if self.deferred:
                 # Server order is unchanged: this call's permit is checked after every earlier
-                # receipt, so a still-open bound never counts against the budget. The wait overlaps
-                # the token count above.
+                # receipt, so a still-open bound never counts against the budget. Optional calls
+                # wait too, although their own writes stay inline. The wait overlaps the token
+                # count above.
                 self.wait_pending()
             try:
                 self.api.permit_token_call(
