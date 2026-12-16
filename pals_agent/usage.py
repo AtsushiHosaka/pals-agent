@@ -1,6 +1,7 @@
 """Content-free usage reporting scoped to the current generation claim.
 
-A metering failure is visible but never changes proof generation or quota.
+A metering failure is visible but never changes proof generation or quota: the call continues
+and one warning carrying ``event=usage_record_failed`` is logged per lost record (count that).
 """
 
 import logging
@@ -84,7 +85,7 @@ def forward_usage(records: list[dict[str, Any]]) -> None:
         try:
             reporter(dict(record))
         except Exception as exc:
-            logger.warning("Provider usage recording failed (%s)", type(exc).__name__)
+            logger.warning("Provider usage recording failed (%s) event=usage_record_failed", type(exc).__name__)
 
 
 def forward_usage_strict(records: list[dict[str, Any]]) -> None:
@@ -145,8 +146,9 @@ def report_usage(
             raise ValueError
         input_tokens = usage["input_tokens"]
         output_tokens = usage["output_tokens"]
-        cached = usage.get("input_tokens_details", {}).get("cached_tokens", 0)
-        reasoning = usage.get("output_tokens_details", {}).get("reasoning_tokens", 0)
+        # A null breakdown is like an absent one: keep the totals instead of losing the record.
+        cached = (usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
+        reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0)
         if (
             any(
                 type(v) is not int or not 0 <= v <= 9007199254740991
@@ -182,4 +184,4 @@ def report_usage(
             )
         )
     except Exception as exc:
-        logger.warning("Provider usage recording failed (%s)", type(exc).__name__)
+        logger.warning("Provider usage recording failed (%s) event=usage_record_failed", type(exc).__name__)
