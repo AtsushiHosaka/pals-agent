@@ -364,7 +364,10 @@ class TokenMeter:
             try:
                 write()
             except Exception as exc:  # noqa: BLE001 - as report_usage: a usage write never raises
-                _logger.warning("Provider usage recording failed (%s)", type(exc).__name__)
+                _logger.warning(
+                    "Provider usage recording failed (%s) event=usage_record_failed",
+                    type(exc).__name__,
+                )
 
     def _forget_usage(self, call_id: str) -> None:
         with self._state_lock:

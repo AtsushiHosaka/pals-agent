@@ -47,6 +47,18 @@ def test_bad_or_missing_usage_is_observable_without_breaking_generation(value, c
         report_usage("id", "gpt-5.4-nano", value)
     assert not records
     assert "Provider usage recording failed" in caplog.text
+    assert caplog.text.count("event=usage_record_failed") == 1
+
+
+def test_null_token_breakdowns_keep_the_totals():
+    records = []
+    with usage_scope(records.append):
+        report_usage("id", "gpt-5.4-nano", {
+            "input_tokens": 5, "output_tokens": 3,
+            "input_tokens_details": None, "output_tokens_details": None,
+        })
+    assert [(r["input_tokens"], r["cached_input_tokens"], r["output_tokens"],
+             r["reasoning_output_tokens"]) for r in records] == [(5, 0, 3, 0)]
 
 
 def test_transport_failure_does_not_escape_or_log_private_error(caplog):
