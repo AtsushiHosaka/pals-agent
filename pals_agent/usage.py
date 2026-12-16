@@ -85,7 +85,10 @@ def forward_usage(records: list[dict[str, Any]]) -> None:
         try:
             reporter(dict(record))
         except Exception as exc:
-            logger.warning("Provider usage recording failed (%s) event=usage_record_failed", type(exc).__name__)
+            logger.warning(
+                "Provider usage recording failed (%s) event=usage_record_failed",
+                type(exc).__name__,
+            )
 
 
 def forward_usage_strict(records: list[dict[str, Any]]) -> None:
@@ -184,4 +187,7 @@ def report_usage(
             )
         )
     except Exception as exc:
-        logger.warning("Provider usage recording failed (%s) event=usage_record_failed", type(exc).__name__)
+        logger.warning(
+            "Provider usage recording failed (%s) event=usage_record_failed",
+            type(exc).__name__,
+        )
