@@ -10,14 +10,38 @@ from __future__ import annotations
 
 import collections
 import math
+import re
 import unicodedata
 from typing import Any
 
 K = 5
 
+# Catalog text writes LaTeX where a question often types the symbol, or the reverse.
+# fmt: off
+_SYMBOLS = {
+    "sqrt": "√", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "ne": "≠",
+    "pi": "π", "to": "→", "rightarrow": "→", "mapsto": "→", "infty": "∞", "sum": "Σ",
+    "int": "∫", "in": "∈", "circ": "∘", "cdot": "·", "times": "×", "alpha": "α", "beta": "β",
+    "varepsilon": "ε", "epsilon": "ε", "delta": "δ", "theta": "θ", "lambda": "λ",
+    "forall": "∀", "exists": "∃", "cdots": "…", "ldots": "…", "dots": "…", "quad": " ",
+    "qquad": " ", "mathbb": "", "mathrm": "", "mathcal": "", "mathbf": "", "text": "",
+    "textrm": "", "left": "", "right": "", "operatorname": "", "displaystyle": "",
+}
+# fmt: on
+
+
+_LETTERS = "a-zぁ-んァ-ヶー一-龠々"
+
 
 def _normalize(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    # NFKC turns a superscript two into a plain digit, so spell the power out first.
+    text = unicodedata.normalize("NFKC", text.replace("²", "^2"))
+    text = re.sub(r"\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}", r"(\1)/\2", text)
+    text = re.sub(r"\\([A-Za-z]+)", lambda m: _SYMBOLS.get(m[1], m[1]), text)
+    text = re.sub(r"\\[,;!:{}]|[${}]", "", text)
+    text = " ".join(text.casefold().split())
+    # Drop spaces inside formulas only; one next to a Latin or Japanese letter separates words.
+    return re.sub(rf"(?<![{_LETTERS}]) (?![{_LETTERS}])", "", text)
 
 
 def _features(text: str) -> collections.Counter[str]:
