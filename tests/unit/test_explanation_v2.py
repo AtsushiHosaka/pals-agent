@@ -610,7 +610,7 @@ def test_fallback_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     assert api.unreviewed[0]["unreviewed_reason"] == "timeout"
 
 
-def test_fallback_after_qa_rejects_twice_sends_the_best_candidate(
+def test_fallback_after_qa_rejects_twice_never_sends_the_rejected_candidate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class Rejecting(RecordingOutputReviewer):
@@ -627,8 +627,40 @@ def test_fallback_after_qa_rejects_twice_sends_the_best_candidate(
 
     api = fallback_run(monkeypatch, explainer=Varying(), reviewer=Rejecting())
     sent = api.unreviewed[0]
-    assert sent["unreviewed_reason"] == "qa_rejected_or_unavailable"
-    assert sent["content"]["overview"] == "概要 2" and sent["private_review_failures"]
+    assert sent["unreviewed_reason"] == "qa_rejected"
+    assert sent["content"]["model"] == "deterministic-fallback" and sent["private_review_failures"]
+
+
+def test_fallback_when_qa_cannot_run_sends_the_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Unreachable(RecordingOutputReviewer):
+        def review_explanation(self, **kwargs: Any) -> Any:
+            raise ProofOutputReviewError("down", category="transport")
+
+    api = fallback_run(monkeypatch, explainer=RecordingExplainer(), reviewer=Unreachable())
+    sent = api.unreviewed[0]
+    assert sent["unreviewed_reason"] == "qa_unavailable"
+    assert sent["content"]["model"] != "deterministic-fallback"
+
+
+def test_fallback_on_timeout_after_a_rejection_does_not_send_the_rejected_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Rejecting(RecordingOutputReviewer):
+        def review_explanation(self, **kwargs: Any) -> Any:
+            raise ProofOutputReviewError("no", category="rejected", rationale="bad")
+
+    class LateCorrection(RecordingExplainer):
+        def explain(self, **kwargs: Any) -> Any:
+            if self.explain_calls:
+                raise ExplanationDeadlineExceeded("late")
+            return super().explain(**kwargs)
+
+    api = fallback_run(monkeypatch, explainer=LateCorrection(), reviewer=Rejecting())
+    sent = api.unreviewed[0]
+    assert sent["unreviewed_reason"] == "timeout"
+    assert sent["content"]["model"] == "deterministic-fallback"
 
 
 def test_fallback_not_accepted_by_api_records_the_failure_as_before(
