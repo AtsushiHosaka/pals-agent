@@ -130,8 +130,9 @@ def deliver_unreviewed_explanation(
 ) -> dict[str, Any] | None:
     """Send the best available unreviewed explanation; ``None`` means it was not accepted.
 
-    ``candidate_content`` is the last schema-valid candidate (for example one QA rejected twice);
-    without one, the deterministic minimal explanation is sent. ``reason`` is a closed label.
+    ``candidate_content`` is the last schema-valid candidate that QA did not reject (for example
+    one QA could not review); without one, the deterministic minimal explanation is sent.
+    ``reason`` is a closed label: qa_rejected, qa_unavailable, timeout or generation_failed.
     """
     source = "candidate" if candidate_content is not None else "deterministic"
     try:
