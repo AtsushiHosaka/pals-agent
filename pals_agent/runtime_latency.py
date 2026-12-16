@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import sys
@@ -228,6 +229,8 @@ def queue_observation(message: Any, now_ms: float | None = None) -> dict[str, in
             "receive_count": int(attributes["ApproximateReceiveCount"]),
         }
     except Exception:  # noqa: BLE001 -- missing attributes must not affect the delivery.
+        # Without the receive count a job that cannot progress is never ended (pals-agent#146).
+        logging.getLogger(__name__).warning("sqs_queue_observation_unavailable")
         return None
 
 
