@@ -149,59 +149,10 @@ class OpenAIResponsesClient:
         response_callback: Callable[[str], None] | None,
         store: bool | None,
     ) -> str:
-        from pals_agent.chat_images import current_chat_images
-        from pals_agent.linked_chat import linked_chat_prompt
-
-        bound_prompt = linked_chat_prompt(prompt)
-        images = images or current_chat_images()
-        if images or bound_prompt != prompt:
-            store = False
-        prompt = bound_prompt
-        if not self.api_key.strip():
-            raise OpenAIError(
-                "OPENAI_API_KEY is required when PALS_LLM_PROVIDER=openai.",
-                private_diagnostics={"stage": "configuration"},
-            )
-
-        endpoint = self.base_url.rstrip("/") + "/responses"
-        payload: dict[str, Any] = {
-            "model": model,
-            "input": responses_input(prompt, images),
-            "max_output_tokens": self.max_output_tokens,
-        }
-        if store is not None:
-            payload["store"] = store
-        if self.prompt_cache_key:
-            payload["prompt_cache_key"] = self.prompt_cache_key
-        if model in {RELEASE_MODEL, ESCALATION_MODEL, "gpt-6.1-sol", "gpt-5.6-terra"}:
-            # Reasoning models reject temperature/top_p; effort is the only
-            # sampling-related control. Never retry with a different model here.
-            payload["service_tier"] = "default"
-            effort = self.reasoning_effort or (
-                "low" if model == RELEASE_MODEL else "medium"
-            )
-            if effort not in {"none", "low", "medium", "high", "xhigh", "max"} or (
-                model == "gpt-6.1-sol" and effort == "none"
-            ):
-                raise ValueError("Unsupported reasoning effort for the selected model")
-            payload["reasoning"] = {"effort": effort}
-            from pals_agent import step_timing
-
-            step_timing.annotate_effort(effort)
-        if response_schema is not None:
-            payload["text"] = {
-                "format": {
-                    "type": "json_schema",
-                    "name": "pals_typed_openmath",
-                    "strict": True,
-                    "schema": response_schema,
-                }
-            }
-        data = json.dumps(payload).encode("utf-8")
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
+        payload, data, endpoint, headers = self._build_request(
+            model=model, prompt=prompt, response_schema=response_schema, images=images,
+            store=store,
+        )
         timeout = _transport_timeout(timeout_seconds, self.timeout_seconds)
         call_id = str(uuid4())
         meter = active_token_meter()
@@ -293,6 +244,104 @@ class OpenAIResponsesClient:
                 raise OpenAIError("OpenAI response session identity was malformed")
             response_callback(response_id)
         return generated
+
+    def _build_request(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        response_schema: dict[str, Any] | None,
+        images: tuple[str, ...],
+        store: bool | None,
+        annotate: bool = True,
+    ) -> tuple[dict[str, Any], bytes, str, dict[str, str]]:
+        """The exact request ``generate`` sends; ``annotate=False`` leaves step timing untouched."""
+        from pals_agent.chat_images import current_chat_images
+        from pals_agent.linked_chat import linked_chat_prompt
+
+        bound_prompt = linked_chat_prompt(prompt)
+        images = images or current_chat_images()
+        if images or bound_prompt != prompt:
+            store = False
+        prompt = bound_prompt
+        if not self.api_key.strip():
+            raise OpenAIError(
+                "OPENAI_API_KEY is required when PALS_LLM_PROVIDER=openai.",
+                private_diagnostics={"stage": "configuration"},
+            )
+
+        endpoint = self.base_url.rstrip("/") + "/responses"
+        payload: dict[str, Any] = {
+            "model": model,
+            "input": responses_input(prompt, images),
+            "max_output_tokens": self.max_output_tokens,
+        }
+        if store is not None:
+            payload["store"] = store
+        if self.prompt_cache_key:
+            payload["prompt_cache_key"] = self.prompt_cache_key
+        if model in {RELEASE_MODEL, ESCALATION_MODEL, "gpt-6.1-sol", "gpt-5.6-terra"}:
+            # Reasoning models reject temperature/top_p; effort is the only
+            # sampling-related control. Never retry with a different model here.
+            payload["service_tier"] = "default"
+            effort = self.reasoning_effort or (
+                "low" if model == RELEASE_MODEL else "medium"
+            )
+            if effort not in {"none", "low", "medium", "high", "xhigh", "max"} or (
+                model == "gpt-6.1-sol" and effort == "none"
+            ):
+                raise ValueError("Unsupported reasoning effort for the selected model")
+            payload["reasoning"] = {"effort": effort}
+            from pals_agent import step_timing
+
+            if annotate:
+                step_timing.annotate_effort(effort)
+        if response_schema is not None:
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": "pals_typed_openmath",
+                    "strict": True,
+                    "schema": response_schema,
+                }
+            }
+        data = json.dumps(payload).encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        return payload, data, endpoint, headers
+
+    def prefetch_count(
+        self,
+        *,
+        model: str,
+        prompt: str,
+        response_schema: dict[str, Any] | None = None,
+        images: tuple[str, ...] = (),
+        store: bool | None = None,
+        timeout_seconds: float | None = None,
+    ) -> None:
+        """Start the token count of the request ``generate`` would send for these arguments.
+
+        Metered requests only, and only when the meter's prefetch switch is on. The later
+        ``generate`` call takes the result if its request is byte-identical, else counts itself.
+        Never raises: it is only an optimisation.
+        """
+        meter = active_token_meter()
+        if meter is None or not meter.count_prefetch:
+            return
+        try:
+            payload, _, endpoint, headers = self._build_request(
+                model=model, prompt=prompt, response_schema=response_schema, images=images,
+                store=store, annotate=False,
+            )
+            meter.prefetch_count(
+                transport=self.transport, endpoint=endpoint, headers=headers, payload=payload,
+                timeout_seconds=_transport_timeout(timeout_seconds, self.timeout_seconds),
+            )
+        except Exception:  # noqa: BLE001
+            return
 
     def _post_with_retry(
         self, *, endpoint: str, headers: dict[str, str], data: bytes, timeout: float
