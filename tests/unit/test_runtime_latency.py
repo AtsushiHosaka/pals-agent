@@ -750,8 +750,9 @@ def test_nested_delivery_joins_the_outer_trace():
     {}, {"Attributes": {}}, {"Attributes": {"SentTimestamp": "x", "ApproximateReceiveCount": "1"}},
     None,
 ])
-def test_queue_observation_tolerates_missing_attributes(message):
+def test_queue_observation_tolerates_missing_attributes(message, caplog):
     assert h.queue_observation(message) is None
+    assert caplog.text.count("sqs_queue_observation_unavailable") == 1
 
 
 def test_queue_observation_reads_sqs_attributes_and_clamps_clock_skew():
