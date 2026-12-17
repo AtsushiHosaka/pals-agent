@@ -16,6 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "moto>=5,<6",            # in-process SQS for tests/integration/test_sqs_queue_contract.py
   "mypy>=1.13,<2.0",
   "pytest>=8.3,<9.0",
   "pytest-xdist>=3.6,<4.0",
