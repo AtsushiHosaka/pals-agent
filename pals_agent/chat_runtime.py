@@ -21,6 +21,7 @@ from pals_agent.early_preflight import EarlyPreflight, early_preflight_scope
 from pals_agent.figure_calls import FIGURE_INSTRUCTION, labels_occur_in, split_figure
 from pals_agent.linked_chat import linked_chat_scope, validate_generation_settings
 from pals_agent.material_context import MATERIAL_INSTRUCTION, MaterialContext
+from pals_agent.model_catalog import CATALOG
 from pals_agent.model_roles import RELEASE_MODEL
 from pals_agent.openai import OpenAIError, OpenAIResponsesClient
 from pals_agent.proof_reuse import (
@@ -40,7 +41,7 @@ from pals_agent.proof_reuse_usage import model_role
 from pals_agent.recipe_semantic import RecipeBatch, SemanticReuseError
 from pals_agent.token_meter import active_token_meter
 
-INTENT_MODEL = "gpt-6.1-sol"
+INTENT_MODEL = CATALOG.chat_intent_model
 _STRING = {"type": "string"}
 _NULL_STRING = {"type": ["string", "null"]}
 _ROUTE_SCHEMA = _object(

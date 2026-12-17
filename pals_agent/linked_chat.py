@@ -16,12 +16,13 @@ from pals_agent.chat_images import (
     chat_input_sha256,
     parse_chat_images,
 )
+from pals_agent.model_catalog import CATALOG
 from pals_agent.model_roles import ReasoningEffort
 
 _model: ContextVar[str | None] = ContextVar("linked_generation_model", default=None)
 _effort: ContextVar[ReasoningEffort | None] = ContextVar("linked_generation_effort", default=None)
 _input: ContextVar[str | None] = ContextVar("linked_chat_input", default=None)
-GENERATION_MODELS = frozenset({"gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-5.6-terra"})
+GENERATION_MODELS = frozenset(CATALOG.generation_models)
 
 
 def selected_generation_model(default: str) -> str:
@@ -57,7 +58,7 @@ def validate_generation_settings(context: dict[str, Any]) -> None:
         raise ValueError("invalid linked generation model")
     effort = context.get("generation_reasoning_effort")
     if "generation_reasoning_effort" in context and (
-        not isinstance(effort, str) or effort not in {"low", "medium", "high"}
+        not isinstance(effort, str) or effort not in CATALOG.generation_efforts
     ):
         raise ValueError("invalid linked generation reasoning effort")
 
@@ -78,7 +79,7 @@ def linked_chat_scope(
             or route.get("schema_version") != "pals.chat-route.v1"
             or route.get("route") != "lean"
             or route.get("model_role") != "chat_intent"
-            or route.get("model") != "gpt-6.1-sol"
+            or route.get("model") != CATALOG.chat_intent_model
             or not isinstance(payload, dict)
             or set(payload) != {"request", "attachments", "chat_route"}
             or payload["chat_route"] != route

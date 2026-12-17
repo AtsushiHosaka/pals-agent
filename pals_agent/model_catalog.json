@@ -1,0 +1,41 @@
+{
+  "schema_version": "pals.agent-model-catalog.v1",
+  "role_registry_revision": "pals.release-role-registry.v3",
+  "provider": "openai",
+  "models": {
+    "text-embedding-3-small": {"price_snapshot": "openai-text-embedding-3-small-standard-2026-09-30"},
+    "gpt-6-luna": {"price_snapshot": "openai-gpt-6-luna-standard-upper-bound-2026-09-30", "reasoning": true},
+    "gpt-6.1-sol": {"price_snapshot": "openai-gpt-6.1-sol-standard-upper-bound-2026-10-07", "reasoning": true, "rejected_efforts": ["none"]},
+    "gpt-6.1-terra": {"price_snapshot": "openai-gpt-6.1-terra-standard-upper-bound-2026-11-01", "reasoning": true},
+    "gpt-5.6-terra": {"price_snapshot": "openai-gpt-5.6-terra-standard-upper-bound-2026-09-30", "reasoning": true},
+    "gpt-5.4-mini": {"price_snapshot": "openai-gpt-5.4-mini-2026-09-29"},
+    "gpt-5.4-mini-2026-03-17": {"price_snapshot": "openai-gpt-5.4-mini-2026-09-29"},
+    "gpt-5.4-nano": {"price_snapshot": "openai-gpt-5.4-nano-2026-09-29"},
+    "gpt-5.4-nano-2026-03-17": {"price_snapshot": "openai-gpt-5.4-nano-2026-09-29"}
+  },
+  "release_model": "gpt-6-luna",
+  "lean_generation_model": "gpt-6.1-terra",
+  "roles": [
+    {"role": "openmath", "model": "gpt-6-luna", "reasoning_effort": "low"},
+    {"role": "draft", "model": "gpt-6.1-terra", "reasoning_effort": "medium"},
+    {"role": "sketch", "model": "gpt-6.1-terra", "reasoning_effort": "medium"},
+    {"role": "prove", "model": "gpt-6.1-terra", "reasoning_effort": "medium"},
+    {"role": "route", "model": "gpt-6-luna", "reasoning_effort": "low"},
+    {"role": "repair", "model": "gpt-6.1-terra", "reasoning_effort": "medium"},
+    {"role": "explain", "model": "gpt-6-luna", "reasoning_effort": "low"},
+    {"role": "clarify", "model": "gpt-6-luna", "reasoning_effort": "low"},
+    {"role": "proof_review", "model": "gpt-6-luna", "reasoning_effort": "low"},
+    {"role": "proof_reuse_judge", "model": "gpt-6-luna", "reasoning_effort": "low"},
+    {"role": "proof_reuse_judge_escalation", "model": "gpt-6.1-terra", "reasoning_effort": "high"}
+  ],
+  "chat_intent_model": "gpt-6.1-sol",
+  "recipe_semantic": {
+    "assessment_model": "gpt-6-luna",
+    "review_model": "gpt-6.1-terra",
+    "reasoning_effort": "low"
+  },
+  "selectable_generation": {
+    "models": ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-5.6-terra"],
+    "reasoning_efforts": ["low", "medium", "high"]
+  }
+}

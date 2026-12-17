@@ -20,8 +20,8 @@ from pals_agent.http_transport import (
     HttpTransport,
     HttpTransportError,
 )
+from pals_agent.model_catalog import CATALOG
 from pals_agent.model_roles import (
-    ESCALATION_MODEL,
     RELEASE_MODEL,
     ReasoningEffort,
 )
@@ -284,7 +284,8 @@ class OpenAIResponsesClient:
             payload["store"] = store
         if self.prompt_cache_key:
             payload["prompt_cache_key"] = self.prompt_cache_key
-        if model in {RELEASE_MODEL, ESCALATION_MODEL, "gpt-6.1-sol", "gpt-5.6-terra"}:
+        catalog_model = CATALOG.models.get(model)
+        if catalog_model is not None and catalog_model.reasoning:
             # Reasoning models reject temperature/top_p; effort is the only
             # sampling-related control. Never retry with a different model here.
             payload["service_tier"] = "default"
@@ -292,7 +293,7 @@ class OpenAIResponsesClient:
                 "low" if model == RELEASE_MODEL else "medium"
             )
             if effort not in {"none", "low", "medium", "high", "xhigh", "max"} or (
-                model == "gpt-6.1-sol" and effort == "none"
+                effort in catalog_model.rejected_efforts
             ):
                 raise ValueError("Unsupported reasoning effort for the selected model")
             payload["reasoning"] = {"effort": effort}

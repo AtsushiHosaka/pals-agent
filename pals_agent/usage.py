@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from pals_agent.model_catalog import CATALOG
+
 logger = logging.getLogger(__name__)
 _reporter: ContextVar[Callable[[dict[str, Any]], None] | None] = ContextVar(
     "pals_usage_reporter", default=None
@@ -43,19 +45,9 @@ def usage_is_acknowledged(call_id: str) -> bool:
 
 # Exact model identities only; never infer prices for unknown dated releases.
 # Official pricing provenance: docs/billing-model-price-snapshots-2026-09-29.md.
-PRICE_SNAPSHOTS = {
-    "text-embedding-3-small": "openai-text-embedding-3-small-standard-2026-09-30",
-    # v1 usage does not carry cache-write counts. These snapshots explicitly
-    # estimate all input at the cache-write upper bound, not a claimed invoice.
-    "gpt-6-luna": "openai-gpt-6-luna-standard-upper-bound-2026-09-30",
-    "gpt-6.1-sol": "openai-gpt-6.1-sol-standard-upper-bound-2026-10-07",
-    "gpt-6.1-terra": "openai-gpt-6.1-terra-standard-upper-bound-2026-11-01",
-    "gpt-5.6-terra": "openai-gpt-5.6-terra-standard-upper-bound-2026-09-30",
-    "gpt-5.4-mini": "openai-gpt-5.4-mini-2026-09-29",
-    "gpt-5.4-mini-2026-03-17": "openai-gpt-5.4-mini-2026-09-29",
-    "gpt-5.4-nano": "openai-gpt-5.4-nano-2026-09-29",
-    "gpt-5.4-nano-2026-03-17": "openai-gpt-5.4-nano-2026-09-29",
-}
+# v1 usage does not carry cache-write counts. The "upper-bound" snapshots explicitly
+# estimate all input at the cache-write upper bound, not a claimed invoice.
+PRICE_SNAPSHOTS = {name: model.price_snapshot for name, model in CATALOG.models.items()}
 
 
 @contextmanager
