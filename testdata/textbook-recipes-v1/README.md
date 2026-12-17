@@ -63,7 +63,17 @@ entries is ranked by pals-api, not by `recipe_local_retrieval`.
 
 ## Learning-order rewrites (pals#181)
 
-46 geometry answers were replaced by the rewrites of the 2026-11-03 learning-order audit that
-passed independent review and use no radians. Lean targets and proofs are unchanged. The replaced
-answers that the audit marked as worth keeping as advanced proofs are in `advanced-answers.jsonl`.
-Cards waiting for a decision (pals#183) and the unreviewed rewrites are unchanged.
+Answers replaced by the rewrites of the 2026-11-03 learning-order audit. Lean targets and proofs
+are unchanged, and the replaced answers that the audit marked as worth keeping as advanced proofs
+are in `advanced-answers.jsonl`.
+
+- 46 geometry cards: the rewrites that passed independent review and use no radians.
+- 57 of the 63 algebra, analysis and entrance examination cards: reviewed for defects on
+  2026-12-17, 10 of them after a correction to the proposed text.
+
+Six cards keep their former answer, because school tools cannot prove the statement:
+`rpow_add_exponent_law`, `rpow_mul_exponent_law` and `mul_rpow_base_law` need limits of sequences
+and continuity; `exp_lt_iff_base_gt_one`, `exp_lt_iff_base_lt_one` and
+`exp_eq_positive_has_unique_solution` state the properties of the exponential function from which
+the logarithm is defined, so a proof through logarithms is circular. They and the geometry cards
+waiting for a decision stay with pals#183.
