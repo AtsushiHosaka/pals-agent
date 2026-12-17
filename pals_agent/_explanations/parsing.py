@@ -48,6 +48,8 @@ def asks_for_value(theorem_statement: str) -> bool:
 _RESULT_ORDER = re.compile(
     r"(?i)(?:求めよ|求めなさい|求めてください|求めて下さい|計算せよ|計算しなさい|計算してください"
     r"|を求め(?=[、，,])|を決定せよ|判定せよ|解け(?![るな])"
+    # "n で表せ" orders a formula; 表せる/表せない/表せば/表せて are statements, not orders.
+    r"|(?:で|を用いて|を使って)(?:表せ(?![るなばれたまてずぬん])|表し(?:なさい|てください|て下さい))"
     r"|\b(?:compute|calculate|evaluate|solve)\b|\bfind (?:the|all|every)\b|\bwhat is\b)"
 )
 _PROOF_ORDER = re.compile(r"(?i)\bprove\b|\bshow that\b|\bwhether\b")
