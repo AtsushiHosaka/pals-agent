@@ -283,3 +283,14 @@ words what is missing or wrong."""
 
 
 _CHECKLIST_RESPONSE_FORMAT = _checklist_response_format(EPSILON_DELTA_CHECK_IDS)
+
+
+# pals#672: the reviewer approved a wrong value that the verified theorem does not mention
+# (det = -2 for -1). Added only when the request orders a result; proof requests are unchanged.
+_STATED_VALUE_CHECK = """Final check of stated values (the request orders a result). Before
+deciding, calculate the requested result yourself from the question, without reusing the
+candidate's numbers. Then compare it with every value stated in the sections and in
+explanation.conclusion, including values that the verified theorem does not mention. Write the
+JSON with "rationale" first and "approved" second, and begin rationale with your own calculation.
+Set approved to false when a stated value or equality is false. A value left unstated, an
+equivalent form or a different order is not false, so this check does not reject it."""

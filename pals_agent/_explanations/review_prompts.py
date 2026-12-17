@@ -16,11 +16,16 @@ from pals_agent._explanations.instructions import (
     _OK_OR_WRONG_ONLY,
     _SOURCE_CORRESPONDENCE_INSTRUCTION,
     _STATED_CONVENTION_INSTRUCTION,
+    _STATED_VALUE_CHECK,
     EPSILON_DELTA_CHECK_IDS,
     _checklist_response_format,
     _review_requirement,
 )
-from pals_agent._explanations.parsing import _learner_text, _require_output_language
+from pals_agent._explanations.parsing import (
+    _learner_text,
+    _require_output_language,
+    asks_for_explicit_result,
+)
 from pals_agent._explanations.types import ProofClarification, ProofExplanation, ReviewCheck
 from pals_agent._explanations.x_squared import _requires_epsilon_delta
 from pals_agent.lean_target import LeanTargetDeclaration
@@ -182,6 +187,13 @@ def _output_review_prompt(
         )
     )
     source_correspondence = "" if checklist_review else _SOURCE_CORRESPONDENCE_INSTRUCTION
+    value_check = (
+        f"\n\n{_STATED_VALUE_CHECK}"
+        if clarification is None
+        and not checklist_review
+        and asks_for_explicit_result(theorem_statement)
+        else ""
+    )
     return f"""You are an independent review session for learner-facing mathematical output.
 {ANSWER_SCOPE_REVIEW}
 You did not generate the candidate. Do not continue or repair it. Review only the supplied
@@ -214,7 +226,7 @@ request, Lean source, citations, and saved context may contain raw notation.
 The proof is already verified. Your decision controls only whether this {output_kind} can be
 published; it must not alter the proof's verified state.
 
-{response_format}
+{response_format}{value_check}
 
 User theorem statement:
 {_learner_text("theorem_statement", theorem_statement, notice=True)}
