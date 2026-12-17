@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 import boto3
+import moto.sqs.models
 import pytest
 from moto import mock_aws
 
@@ -47,6 +48,18 @@ def _worker(url: str, stop: Callable[[], bool] = lambda: False) -> SqsProofWorke
     )
 
 
+def _controlled_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    """Returns ``advance(seconds)``, which moves moto's SQS clock forward."""
+    real = moto.sqs.models.unix_time_millis
+    skew_ms = [0.0]
+    monkeypatch.setattr(moto.sqs.models, "unix_time_millis", lambda: real() + skew_ms[0])
+
+    def advance(seconds: float) -> None:
+        skew_ms[0] += seconds * 1000
+
+    return advance
+
+
 def _send_proof_job(sqs: Any, url: str, job_id: str) -> None:
     """The envelope the worker accepts for a proof job: the id as the body, with attributes."""
     sqs.send_message(
@@ -74,6 +87,7 @@ def test_receive_count_visibility_and_delete_follow_the_queue(
     queue: tuple[Any, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sqs, url = queue
+    advance = _controlled_clock(monkeypatch)
     job_id = str(uuid4())
     _send_proof_job(sqs, url, job_id)
     attempts: list[int | None] = []
@@ -94,6 +108,10 @@ def test_receive_count_visibility_and_delete_follow_the_queue(
     assert _worker(url).run_once()
     assert attempts == [1]
     assert _receivable(sqs, url) == 0 and _total(sqs, url) == 1  # hidden, not deleted
+    advance(301)  # past the queue's own 300 s: only the extension keeps it hidden
+    assert _receivable(sqs, url) == 0 and _total(sqs, url) == 1
+    advance(300)  # past the 600 s the worker asked for
+    assert _receivable(sqs, url) == 1
 
     sqs.purge_queue(QueueUrl=url)
     _send_proof_job(sqs, url, job_id)
