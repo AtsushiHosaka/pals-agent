@@ -203,7 +203,7 @@
    }
   },
   {
-   "answer_sha256": "fc2843b455dafed0ac3823713932e90bc76920c32f77b4d07ec64372eb334c28",
+   "answer_sha256": "c4b265ece8cffb27783d4b5dc4bc2f6b1df37826032f493fdc32f4d8cb902143",
    "recipe_id": "textbook.geometry_circle.inscribed_angle_same_side",
    "visualization": {
     "parameters": {
@@ -336,7 +336,7 @@
    }
   },
   {
-   "answer_sha256": "e36e616c2e64ee18905309755e14f777fabd26b7b5e8494a416de33d4b7af410",
+   "answer_sha256": "6223146c7ddae3c58ada1153fd88703565f3a246301b8b82cbacd6110f588df5",
    "recipe_id": "textbook.geometry_circle.tangent_chord_angle",
    "visualization": {
     "parameters": {
@@ -435,7 +435,7 @@
    }
   },
   {
-   "answer_sha256": "e055cde8b81848b3aaae9b98183d93c51d6e1f50816af1ca680190990ce99f90",
+   "answer_sha256": "87aee3d3feb106933cd06b1a6c056cd6db262894a4e2955d19c1643219f71ac9",
    "recipe_id": "textbook.geometry_circle.tangent_secant_converse",
    "visualization": {
     "parameters": {
@@ -525,7 +525,7 @@
    }
   },
   {
-   "answer_sha256": "d6b58233630df34e7f0b1e2f330562f59333d8090a4e001456bf70291eb9914e",
+   "answer_sha256": "9a47f74488b6d8d6958ee2e31d427ff078db7cc084330d3da4eb5559b2d965f3",
    "recipe_id": "textbook.geometry_homotopy.law_of_cosines_angle",
    "visualization": {
     "parameters": {
@@ -601,7 +601,7 @@
    }
   },
   {
-   "answer_sha256": "449a0af3ea491435aadf5b5307e141ea9e0d04f7b79b4d80c022f5d75c516f40",
+   "answer_sha256": "9981544151ae234cfe1655e3bf33c83da0036f7a7c4e223d8a5f952db5878829",
    "recipe_id": "textbook.geometry_triangle.angle_bisector_theorem_internal",
    "visualization": {
     "parameters": {
@@ -699,7 +699,7 @@
    }
   },
   {
-   "answer_sha256": "637aa8a08764d3b02ce74c8b3952dd460a95ae95f09a936b2909731c0d5c4b08",
+   "answer_sha256": "02b047ca4d0bd29d8b8d27a1c225349032524bed1bcb17ef10da68164cb3159b",
    "recipe_id": "textbook.geometry_triangle.median_theorem_apollonius",
    "visualization": {
     "parameters": {
@@ -747,7 +747,7 @@
    }
   },
   {
-   "answer_sha256": "3a3028417fd162542ebfa01b92464bead2ca5ae7f010ae6fc74d7c793f215768",
+   "answer_sha256": "50ce305ec12c23c4f2ed344ed0fdbad83ece3c129f513aef42e942926f20460d",
    "recipe_id": "textbook.geometry_triangle.triangle_congruent_asa",
    "visualization": {
     "parameters": {
@@ -942,7 +942,7 @@
    }
   },
   {
-   "answer_sha256": "3edd235d8b45a061bfef87dd14113102d7cd276b07835516085db38a09336dc1",
+   "answer_sha256": "baf1a3357cc8a908104df123c22141d40b718deb94d6ab32b824b1bde1e33140",
    "recipe_id": "textbook.geometry_triangle.triangle_similar_aa_ratio",
    "visualization": {
     "parameters": {
@@ -1032,7 +1032,7 @@
    }
   },
   {
-   "answer_sha256": "6008cec2f771b912d24da1e510786f804fa1f3071d75ba8c52ce5c505ff9b27d",
+   "answer_sha256": "5221007cc307e69475dc6847dee761d692d87947eb92b439513f85a92ba689ff",
    "recipe_id": "textbook.geometry_triangle.triangle_similar_sss_ratio",
    "visualization": {
     "parameters": {
