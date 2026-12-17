@@ -96,6 +96,9 @@ def test_writer_is_asked_again_when_the_result_is_missing() -> None:
         "方程式 $x^2+1=0$ が実数の範囲で解けないことを示せ。",
         "Prove that we can find a prime between n and 2n.",
         "Determine whether f(x)=|x| is differentiable at 0.",
+        "任意の正の整数が素数の積で表せることを示せ。",
+        "$\\sqrt{2}$ は分数で表せないことを示せ。",
+        "$x$ を極座標で表せば円になることを示せ。",
     ],
 )
 def test_proof_requests_that_contain_a_cue_word_do_not_require_a_result(statement: str) -> None:
@@ -109,6 +112,9 @@ def test_proof_requests_that_contain_a_cue_word_do_not_require_a_result(statemen
         "方程式 $x^2-5x+6=0$ の解をすべて求めよ。",
         "Compute the determinant of the matrix.",
         "Find the derivative of $\\sin x$.",
+        "$S_n$ を $n$ を用いて表せ。",
+        "面積を $a$ と $b$ で表せ。",
+        "一般項を $n$ の式で表しなさい。",
     ],
 )
 def test_requests_that_order_a_result_are_detected(statement: str) -> None:
