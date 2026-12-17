@@ -102,25 +102,27 @@ jobs:
           test -s "$RUNNER_TEMP/candidate.xml"
       - name: Re-run the failing test files on the retained verifier anchor
         run: |
-          candidate_head="$(git rev-parse HEAD)"
           python "$RUNNER_TEMP/agent_regression_gate.py" failing-files \
             --report "$RUNNER_TEMP/candidate.xml" > "$RUNNER_TEMP/failing-files.txt"
           existing=()
           while read -r path; do
+            # An empty failure list prints a blank line; anchor: names the root tree.
+            [ -n "$path" ] || continue
             if git cat-file -e "$RETAINED_VERIFIER_ANCHOR:$path" 2>/dev/null; then existing+=("$path"); fi
           done < "$RUNNER_TEMP/failing-files.txt"
+          if [ "${#existing[@]}" -eq 0 ]; then
+            printf '<testsuites/>' > "$RUNNER_TEMP/anchor.xml"
+            exit 0
+          fi
+          candidate_head="$(git rev-parse HEAD)"
+          trap 'git checkout --quiet --detach "$candidate_head"' EXIT
           git checkout --quiet --detach "$RETAINED_VERIFIER_ANCHOR"
           uv sync --locked --extra dev --python 3.12.13
-          if [ "${#existing[@]}" -gt 0 ]; then
-            status=0
-            uv run --no-sync python -m pytest -p no:cacheprovider "${existing[@]}" \
-              --junitxml="$RUNNER_TEMP/anchor.xml" || status=$?
-            test "$status" -le 1
-            test -s "$RUNNER_TEMP/anchor.xml"
-          else
-            printf '<testsuites/>' > "$RUNNER_TEMP/anchor.xml"
-          fi
-          git checkout --quiet --detach "$candidate_head"
+          status=0
+          uv run --no-sync python -m pytest -p no:cacheprovider "${existing[@]}" \
+            --junitxml="$RUNNER_TEMP/anchor.xml" || status=$?
+          test "$status" -le 1
+          test -s "$RUNNER_TEMP/anchor.xml"
       - name: Keep the reports for audit
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
