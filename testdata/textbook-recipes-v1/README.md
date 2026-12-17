@@ -71,9 +71,16 @@ are in `advanced-answers.jsonl`.
 - 57 of the 63 algebra, analysis and entrance examination cards: reviewed for defects on
   2026-12-17, 10 of them after a correction to the proposed text.
 
-Six cards keep their former answer, because school tools cannot prove the statement:
-`rpow_add_exponent_law`, `rpow_mul_exponent_law` and `mul_rpow_base_law` need limits of sequences
-and continuity; `exp_lt_iff_base_gt_one`, `exp_lt_iff_base_lt_one` and
-`exp_eq_positive_has_unique_solution` state the properties of the exponential function from which
-the logarithm is defined, so a proof through logarithms is circular. They and the geometry cards
-waiting for a decision stay with pals#183.
+Decisions of 2026-12-17 (pals#183), applied to the same cards:
+
+- Radians stay only where the statement, assumptions or conclusion of a school card contains $\pi$;
+  otherwise the answer uses degrees. This covers the 29 remaining geometry rewrites (12 keep
+  radians, 17 are converted) and 23 further `middle` and `high` answers. One entrance examination
+  card (`regular_polygon_chord_product`, complex exponential) keeps $\pi$.
+- The four area theorem cards may take the area of a triangle as half of base times height.
+- Six cards on real exponents state the exponential property that 数II accepts without proof and
+  mark it as such. Their former rigorous answers are in `advanced-answers.jsonl`.
+
+`convex_polygon_interior_angle_sum` and `convex_polygon_exterior_angle_sum` keep their former
+answer: the convexity in the card is a sign condition that school tools do not connect to the
+textbook definition. They stay with pals#183.
