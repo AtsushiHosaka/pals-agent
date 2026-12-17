@@ -88,16 +88,22 @@ class BoundedEmbeddingModel(OpenAIEmbeddingModel):
             if response.status_code != 200:
                 raise EmbeddingError("Embedding provider unavailable")
             payload = json.loads(response.body)
-            if not isinstance(payload, dict) or payload.get("model") != self.model:
+            if not isinstance(payload, dict):
                 raise EmbeddingError("Embedding model identity differs")
-            usage = payload.get("usage")
-            if meter is None and isinstance(usage, dict):
+            if meter is None:
+                # Before the identity check: the call was paid for either way, and a missing
+                # usage or an unknown model has to be logged, not skipped.
+                usage = payload.get("usage")
                 with model_role("draft_embedding"):
                     report_usage(
                         call_id,
-                        self.model,
-                        {"input_tokens": usage.get("prompt_tokens"), "output_tokens": 0},
+                        str(payload.get("model", "")),
+                        {"input_tokens": usage.get("prompt_tokens"), "output_tokens": 0}
+                        if isinstance(usage, dict)
+                        else usage,
                     )
+            if payload.get("model") != self.model:
+                raise EmbeddingError("Embedding model identity differs")
             return _extract_embedding(payload, expected_dimension=self.dimension)
         except (HardDeadlineHttpError, ValueError, TypeError) as error:
             raise EmbeddingError("Embedding provider unavailable") from error
