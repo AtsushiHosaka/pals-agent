@@ -1,8 +1,8 @@
 # Textbook Recipe candidates
 
-3,282 propositions from school mathematics to undergraduate year four, each with a Lean proof and a
+3,280 propositions from school mathematics to undergraduate year four, each with a Lean proof and a
 Japanese statement and answer. 3,246 come from the closed pals-agent#27 (head `80ccfad`), which was
-set aside while catalog expansion was paused. Expansion resumed on 2026-12-14, and 36 cards were
+set aside while catalog expansion was paused. Expansion resumed on 2026-12-14, and 34 cards were
 added afterwards (see below).
 
 These are candidates. None has been independently reviewed under the signed procedure, admitted,
@@ -57,15 +57,17 @@ entries is ranked by pals-api, not by `recipe_local_retrieval`.
 
 ## Added on 2026-12-17
 
-36 cards on topics that had no card: hyperbolic and inverse trigonometric functions, real power
+34 cards on topics that had no card: hyperbolic and inverse trigonometric functions, real power
 series, general integration formulas, statements about data and the binomial distribution,
 standard solution methods of differential equations, rotation matrices and powers of similar
 matrices, Lagrange multipliers and Euclid's perfect numbers. Claude wrote them and they have had no
 independent review. They share `publication.py`'s author principal with the imported cards.
 
-`eigenvalue_iff_det_sub_scalar_eq_zero` follows directly from the imported
-`det_zero_iff_nontrivial_kernel`, and the mean part of `binomial_distribution_mean_variance`
-overlaps `expectation_trials_success_count`, which is stated on a product sample space.
+The mean part of `binomial_distribution_mean_variance` overlaps
+`expectation_trials_success_count`, which is stated on a product sample space. A second Claude
+session checked the 36 cards first written and removed two repeats: the characteristic equation
+(an instance of `det_zero_iff_nontrivial_kernel`) and the sum of squared deviations about the mean
+(`sample_variance_algebra`).
 
 ## Left out of the import
 
