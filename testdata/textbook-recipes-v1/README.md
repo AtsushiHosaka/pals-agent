@@ -1,8 +1,9 @@
 # Textbook Recipe candidates
 
-3,246 propositions from school mathematics to undergraduate year four, each with a Lean proof and a
-Japanese statement and answer. They come from the closed pals-agent#27 (head `80ccfad`), which was
-set aside while catalog expansion was paused. Expansion resumed on 2026-12-14.
+3,282 propositions from school mathematics to undergraduate year four, each with a Lean proof and a
+Japanese statement and answer. 3,246 come from the closed pals-agent#27 (head `80ccfad`), which was
+set aside while catalog expansion was paused. Expansion resumed on 2026-12-14, and 36 cards were
+added afterwards (see below).
 
 These are candidates. None has been independently reviewed under the signed procedure, admitted,
 indexed or published, so none of them is retrievable in any deployment.
@@ -30,7 +31,7 @@ compiles every manifest alone.
 
 - `cites_library_result` is a text heuristic: the proof is essentially one call to an existing
   Mathlib result. A card for beginners (`level` `middle`, `high` or `1`) must not rest on a theorem
-  the learner has not studied, so 307 such cards need an elementary proof first.
+  the learner has not studied, so 308 such cards need an elementary proof first.
 - The answers were written and cross-checked by Claude sessions. They have not had the signed
   independent review.
 - The published catalog shall not grow before the Terra second review is deployed, and needs the
@@ -53,6 +54,18 @@ These are text heuristics with false positives and false negatives. They do not 
 answer is correct, complete or suited to the learner, and they replace neither the mathematical
 review nor the conditions above. Being listed publishes and admits nothing. A catalog above 32
 entries is ranked by pals-api, not by `recipe_local_retrieval`.
+
+## Added on 2026-12-17
+
+36 cards on topics that had no card: hyperbolic and inverse trigonometric functions, real power
+series, general integration formulas, statements about data and the binomial distribution,
+standard solution methods of differential equations, rotation matrices and powers of similar
+matrices, Lagrange multipliers and Euclid's perfect numbers. Claude wrote them and they have had no
+independent review. They share `publication.py`'s author principal with the imported cards.
+
+`eigenvalue_iff_det_sub_scalar_eq_zero` follows directly from the imported
+`det_zero_iff_nontrivial_kernel`, and the mean part of `binomial_distribution_mean_variance`
+overlaps `expectation_trials_success_count`, which is stated on a product sample space.
 
 ## Left out of the import
 
