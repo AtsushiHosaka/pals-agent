@@ -30,6 +30,12 @@ from cryptography.hazmat.primitives import serialization
 from pals_agent import quality_events
 from pals_agent.lean import COMPILE_DEADLINE_INTERRUPTED, COMPILE_INTERRUPTED
 from pals_agent.lean_profiles import DEFAULT_PROFILE_NAME, known_profile_names
+from pals_agent.lean_verifier.proof_trace import (
+    MAX_DOCUMENT_BYTES,
+    ExtractionGate,
+    ProofTraceError,
+    ProofTraceExtractor,
+)
 from pals_agent.models import VerificationResult
 
 _REQUEST_SCHEMA_VERSION: Final = "pals.isolated-verifier-request.v1"
@@ -58,6 +64,10 @@ _TOOLCHAIN_FINGERPRINT_SCHEMA_VERSION: Final = "pals.lean-toolchain-fingerprint.
 _MATERIALIZER_VERSION: Final = "pals.recipe-materializer.v1"
 _MAX_REQUEST_BYTES: Final = 4_194_304
 _MAX_RESPONSE_BYTES: Final = 16_384
+_TRACE_REQUEST_SCHEMA_VERSION: Final = "pals.proof-trace-request.v1"
+_TRACE_RESPONSE_SCHEMA_VERSION: Final = "pals.proof-trace-response.v1"
+# One document per language and the envelope.
+_MAX_TRACE_RESPONSE_BYTES: Final = 2 * MAX_DOCUMENT_BYTES + 65_536
 _VERIFIER_PORT: Final = 18_117
 _PROOF_JOB_ID_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 _SHA256_RE: Final = re.compile(r"^[0-9a-f]{64}$")
@@ -227,8 +237,11 @@ class ThreadingTlsVerifierServer(http.server.ThreadingHTTPServer):
         settings: IsolatedVerifierHttpSettings,
         verifier: LeanVerifierPort,
         admission_verifier: LeanVerifierPort | None = None,
+        proof_trace: ProofTraceExtractor | None = None,
     ) -> None:
         self.settings = settings
+        self.proof_trace = proof_trace
+        self.extraction_gate = ExtractionGate()
         self.verifier = verifier
         self.admission_verifier = admission_verifier if admission_verifier is not None else verifier
         self.recipe_admission_context = settings.recipe_admission_context
@@ -284,6 +297,7 @@ class ThreadingTlsVerifierServer(http.server.ThreadingHTTPServer):
                     self._connection_threads.discard(threading.current_thread())
 
     def server_close(self) -> None:
+        self.extraction_gate.cancel()
         super().server_close()
         if self.block_on_close:
             with self._connection_lock:
@@ -405,6 +419,9 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/v1/recipe-admissions/verify":
             self._verify_recipe_admission()
             return
+        if self.path == "/v1/proof-trace" and self.server.proof_trace is not None:
+            self._explain_proof(self.server.proof_trace)
+            return
         self.close_connection = True
 
     def _verify_proof_job(self) -> None:
@@ -426,7 +443,8 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
             return
         started = time.monotonic()
         try:
-            result = self.server.verifier.verify(request["lean_code"])
+            with self.server.extraction_gate.compile():
+                result = self.server.verifier.verify(request["lean_code"])
         except BaseException:
             # An unexpected compiler/cleanup failure is deliberately not translated into success.
             if quality_events.enabled():
@@ -448,6 +466,8 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
                 elapsed_ms=result.elapsed_ms,
             )
         if result.success:
+            if self.server.proof_trace is not None:
+                self.server.proof_trace.remember_verified(request["lean_code"])
             self._write_json(
                 200,
                 {
@@ -514,9 +534,10 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
             )
             return
         try:
-            result = self.server.admission_verifier.verify(
-                cast(str, request["materialized_source"]),
-            )
+            with self.server.extraction_gate.compile():
+                result = self.server.admission_verifier.verify(
+                    cast(str, request["materialized_source"]),
+                )
         except BaseException:
             self._admission_error(
                 503,
@@ -561,6 +582,57 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
             },
         )
 
+    def _explain_proof(self, extractor: ProofTraceExtractor) -> None:
+        """Explain a source verified here. It never takes a compile slot or changes a verdict."""
+        if not self._trusted_peer():
+            self.close_connection = True
+            return
+        if not self._binding_headers_match():
+            self._error(409, "verifier_release_binding_mismatch", None, retryable=False)
+            return
+        value = self._read_json()
+        proof_job_id = _candidate_proof_job_id(value)
+        if (
+            not isinstance(value, dict)
+            or set(value) != {"lean_code", "proof_job_id", "schema_version"}
+            or value.get("schema_version") != _TRACE_REQUEST_SCHEMA_VERSION
+            or proof_job_id is None
+            or not _nonblank_string(value.get("lean_code"), maximum=200_000)
+        ):
+            self._error(400, "verifier_request_invalid", proof_job_id, retryable=False)
+            return
+        lean_code = value["lean_code"]
+        if not extractor.was_verified(lean_code):
+            self._error(409, "proof_trace_source_not_verified", proof_job_id, retryable=False)
+            return
+        documents: dict[str, dict[str, Any]] | None = None
+        status = "preempted"  # refused: a compile or another extraction is running
+        # The response is written outside the gate, so a slow reader never holds up a compile.
+        with self.server.extraction_gate.extraction() as cancel:
+            if cancel is not None:
+                try:
+                    documents = extractor.extract(lean_code, cancel)
+                except ProofTraceError as error:
+                    status = error.status
+                except Exception:
+                    status = "failed"
+        if documents is None:
+            if status == "preempted":
+                self._error(503, "proof_trace_busy", proof_job_id, retryable=True)
+            else:
+                self._error(422, "proof_trace_failed", proof_job_id, retryable=False)
+            return
+        self._write_json(
+            200,
+            {
+                "documents": documents,
+                "lean_sha256": hashlib.sha256(lean_code.encode("utf-8")).hexdigest(),
+                "proof_job_id": proof_job_id,
+                "schema_version": _TRACE_RESPONSE_SCHEMA_VERSION,
+            },
+            maximum_bytes=_MAX_TRACE_RESPONSE_BYTES,
+        )
+
     def _trusted_peer(self) -> bool:
         return _trusted_peer(self.connection, self.server.settings)
 
@@ -572,12 +644,13 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
             == binding.deployment_binding_sha256
         )
 
-    def _verification_request(self) -> tuple[str | None, dict[str, str] | None]:
+    def _read_json(self) -> object:
+        """The bounded request body as JSON, or ``None``."""
         if (
             _single_header(self.headers, "Content-Type") != "application/json"
             or self.headers.get_all("Transfer-Encoding") is not None
         ):
-            return None, None
+            return None
         length_text = _single_header(self.headers, "Content-Length")
         if (
             length_text is None
@@ -585,18 +658,23 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
             or not length_text.isdecimal()
             or (len(length_text) > 1 and length_text.startswith("0"))
         ):
-            return None, None
+            return None
         length = int(length_text, 10)
         if not 1 <= length <= _MAX_REQUEST_BYTES:
-            return None, None
+            return None
         raw = self.rfile.read(length)
         self._end_receive()
         if len(raw) != length:
-            return None, None
+            return None
         try:
-            value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-            return None, None
+            return cast(
+                object, json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+            )
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+            return None
+
+    def _verification_request(self) -> tuple[str | None, dict[str, str] | None]:
+        value = self._read_json()
         proof_job_id = _candidate_proof_job_id(value)
         if (
             not isinstance(value, dict)
@@ -741,14 +819,16 @@ class _RequestHandler(http.server.BaseHTTPRequestHandler):
             },
         )
 
-    def _write_json(self, status: int, value: dict[str, object]) -> None:
+    def _write_json(
+        self, status: int, value: dict[str, object], *, maximum_bytes: int = _MAX_RESPONSE_BYTES
+    ) -> None:
         encoded = json.dumps(
             value,
             ensure_ascii=False,
             allow_nan=False,
             separators=(",", ":"),
         ).encode("utf-8")
-        if len(encoded) > _MAX_RESPONSE_BYTES:
+        if len(encoded) > maximum_bytes:
             self.close_connection = True
             return
         binding = self.server.settings.binding
@@ -793,8 +873,9 @@ def create_server(
     *,
     verifier: LeanVerifierPort,
     admission_verifier: LeanVerifierPort | None = None,
+    proof_trace: ProofTraceExtractor | None = None,
 ) -> ThreadingTlsVerifierServer:
-    return ThreadingTlsVerifierServer(settings, verifier, admission_verifier)
+    return ThreadingTlsVerifierServer(settings, verifier, admission_verifier, proof_trace)
 
 
 def _single_header(headers: Message[str, str], name: str) -> str | None:
