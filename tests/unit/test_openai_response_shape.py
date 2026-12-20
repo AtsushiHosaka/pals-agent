@@ -1,8 +1,8 @@
 """The Responses API body shape end to end: text, model identity and usage records.
 
-The fixture is synthetic, written after the documented response format (a reasoning item before
-the assistant message, nested usage breakdowns, no top-level ``output_text``). It is not a
-recording of a real call.
+The first fixture is synthetic, written after the documented response format (a reasoning item
+before the assistant message, nested usage breakdowns, no top-level ``output_text``). The second
+is a recording of one real call with its identifiers replaced.
 """
 
 import json
@@ -16,6 +16,7 @@ from pals_agent.proof_reuse_catalog import BoundedEmbeddingModel
 from pals_agent.usage import usage_scope
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "openai_responses_shape_v1.json"
+RECORDED = FIXTURE.with_name("openai_responses_recorded_v1.json")
 PROMPT = "利用者の依頼の本文"
 ANSWER = '{"answer":5}'
 SCHEMA = {
@@ -114,3 +115,20 @@ def test_embedding_from_another_model_still_logs_the_unrecorded_cost(caplog):
         embed(records, model="text-embedding-9")
     assert not records
     assert_one_failure_without_content(caplog)
+
+
+def test_recorded_response_yields_text_and_one_usage_record(caplog):
+    """A recording of one real call (2026-12-20, "2+3"); identifiers were replaced before saving."""
+    body = json.loads(RECORDED.read_text(encoding="utf-8"))
+    records = []
+    assert generate(body, records, SCHEMA) == ANSWER
+    [record] = records
+    assert record["model"] == "gpt-6-luna"
+    assert record["provider_request_id"] == body["id"]
+    assert (
+        record["input_tokens"],
+        record["cached_input_tokens"],
+        record["output_tokens"],
+        record["reasoning_output_tokens"],
+    ) == (44, 0, 17, 0)
+    assert "event=usage_record_failed" not in caplog.text
