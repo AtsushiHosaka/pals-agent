@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import os
@@ -17,6 +18,8 @@ from pals_agent.lean_verifier.proof_trace import (
     ExtractionGate,
     ProofTraceError,
     ProofTraceExtractor,
+    _name_example,
+    _restore,
     build_proof_trace_extractor,
     qualified_theorem_name,
 )
@@ -89,7 +92,7 @@ def _extractor(root: Path, mode: str, *, timeout_seconds: float = 20) -> ProofTr
         ("namespace A\nend A\ntheorem t : True := trivial", "t"),
         ("namespace A\ntheorem _root_.t : True := trivial", "t"),
         ("-- theorem no : False\ntheorem yes.{u} : True := trivial", "yes"),
-        ("example : True := trivial", None),
+        ("example : True := trivial", None),  # named in the translator's copy only
     ],
 )
 def test_the_requested_theorem_is_the_last_one_with_its_namespaces(
@@ -110,6 +113,38 @@ def test_both_languages_come_from_one_lean_run_with_no_inherited_secrets(
     assert '"theorem": "Demo.t"' in seen and "/opt/wrapper" in seen
     assert "SECRET" not in seen
     assert list((tmp_path / "scratch").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        ("example : True := trivial", "pals_example"),
+        ("-- é example\nnamespace A\nnoncomputable example : True := trivial\nend A",
+         "A.pals_example"),
+        ("lemma a : True := trivial\nexample : True := a", "pals_example"),
+    ],
+)
+def test_a_final_example_is_named_in_the_copy_and_the_result_describes_the_source(
+    tmp_path: Path, source: str, name: str
+) -> None:
+    documents = _extractor(tmp_path, "ok").extract(source, threading.Event())
+
+    assert f'"theorem": "{name}"' in (tmp_path / "seen").read_text()
+    for document in documents.values():
+        assert document["source"]["text"] == source
+        assert document["source"]["sha256"] == hashlib.sha256(source.encode()).hexdigest()
+
+
+def test_byte_offsets_point_back_into_the_verified_source() -> None:
+    source = "-- é\nexample : True := by\n  trivial\n"
+    renamed = _name_example(source)
+    assert renamed is not None
+    copy = renamed.text.encode()
+    step = {"sourceSpan": {"startByte": copy.index(b"trivial"), "endByte": len(copy)}}
+    _restore([step], renamed)
+    span = step["sourceSpan"]
+    assert source.encode()[span["startByte"]:span["endByte"]] == b"trivial\n"
+    assert _name_example("example : True := trivial\ntheorem t : True := trivial") is None
 
 
 def test_a_missing_second_language_keeps_the_first(tmp_path: Path) -> None:

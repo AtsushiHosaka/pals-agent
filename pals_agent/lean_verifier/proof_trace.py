@@ -30,7 +30,10 @@ from typing import Any, Final, cast
 
 from pals_agent.lean import LeanCompileInterrupted, _run_limited_process
 from pals_agent.lean_profiles import DEFAULT_PROFILE_NAME
-from pals_agent.lean_source_policy import strip_lean_comments_and_strings
+from pals_agent.lean_source_policy import (
+    final_example_span,
+    strip_lean_comments_and_strings,
+)
 from pals_agent.lean_verifier.proof_trace_lean import (
     LEAN_VARIABLE,
     SCRATCH_VARIABLE,
@@ -56,6 +59,8 @@ _TRANSLATOR_PROFILES: Final = {
     DEFAULT_PROFILE_NAME: "mathlib-4.32",
     "stacks-4.35": "stacks-4.35",
 }
+# The translator explains a declaration by name, so an ``example`` is named in its copy.
+_EXAMPLE_DECLARATION: Final = "theorem pals_example"
 _SCOPE_OR_THEOREM: Final = re.compile(
     r"^[ \t]*(?:(?P<open>namespace|section)(?:[ \t]+(?P<opened>\S+))?[ \t]*$"
     r"|(?P<close>end)(?:[ \t]+\S+)?[ \t]*$)"
@@ -135,6 +140,47 @@ def qualified_theorem_name(source: str) -> str | None:
     return name
 
 
+@dataclass(frozen=True)
+class _Renamed:
+    """Where the translator's copy differs from the verified source, in UTF-8 bytes."""
+
+    text: str
+    start: int
+    old_length: int
+    new_length: int
+
+    def original_offset(self, offset: int) -> int:
+        if offset >= self.start + self.new_length:
+            return offset - self.new_length + self.old_length
+        return min(offset, self.start)
+
+
+def _name_example(source: str) -> _Renamed | None:
+    span = final_example_span(source)
+    if span is None:
+        return None
+    begin, end = span
+    return _Renamed(
+        text=source[:begin] + _EXAMPLE_DECLARATION + source[end:],
+        start=len(source[:begin].encode("utf-8")),
+        old_length=len(source[begin:end].encode("utf-8")),
+        new_length=len(_EXAMPLE_DECLARATION),
+    )
+
+
+def _restore(value: object, renamed: _Renamed) -> None:
+    """Point every byte offset of one rendering back into the verified source."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in ("startByte", "endByte") and isinstance(child, int):
+                value[key] = renamed.original_offset(child)
+            else:
+                _restore(child, renamed)
+    elif isinstance(value, list):
+        for child in value:
+            _restore(child, renamed)
+
+
 @dataclass(slots=True)
 class ProofTraceExtractor:
     project_dir: Path
@@ -182,7 +228,9 @@ class ProofTraceExtractor:
     def _extract(
         self, lean_code: str, cancel: threading.Event, deadline: float
     ) -> dict[str, dict[str, Any]]:
-        theorem = qualified_theorem_name(lean_code)
+        renamed = _name_example(lean_code)
+        text = lean_code if renamed is None else renamed.text
+        theorem = qualified_theorem_name(text)
         if theorem is None or theorem.startswith("-"):
             raise ProofTraceError("no_theorem")
         lean_binary = shutil.which(self.lean_binary)
@@ -191,7 +239,7 @@ class ProofTraceExtractor:
         with TemporaryDirectory(prefix="pals-lean-", dir=self.scratch_dir) as directory:
             scratch = Path(directory)
             source = scratch / "Main.lean"
-            source.write_text(lean_code, encoding="utf-8")
+            source.write_text(text, encoding="utf-8")
             source.chmod(0o400)
             raw = scratch / "raw.json"
             environment = {
@@ -215,7 +263,7 @@ class ProofTraceExtractor:
                 ],
                 environment, cancel, deadline,
             )
-            documents = {"en": _document(english, "en", lean_code)}
+            documents = {"en": _document(english, "en", text)}
             # The other language needs no Lean; without it the English one is still useful.
             try:
                 if raw.is_symlink() or raw.stat().st_size > _MAX_RAW_BYTES:
@@ -224,11 +272,15 @@ class ProofTraceExtractor:
                     ["--from-raw", str(raw), "--format", "artifact", "--language", "ja"],
                     environment, cancel, deadline,
                 )
-                documents["ja"] = _document(japanese, "ja", lean_code)
+                documents["ja"] = _document(japanese, "ja", text)
             except (ProofTraceError, OSError):
                 if cancel.is_set():
                     raise ProofTraceError("preempted") from None
                 LOGGER.info("lean_proof_trace_language status=skipped language=ja")
+        if renamed is not None:
+            for document in documents.values():
+                _restore(document, renamed)
+                document["source"].update(text=lean_code, sha256=_sha256(lean_code))
         return documents
 
     def _run(
