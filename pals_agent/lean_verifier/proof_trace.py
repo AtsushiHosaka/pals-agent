@@ -60,7 +60,7 @@ _TRANSLATOR_PROFILES: Final = {
     "stacks-4.35": "stacks-4.35",
 }
 # The translator explains a declaration by name, so an ``example`` is named in its copy.
-_EXAMPLE_DECLARATION: Final = "theorem pals_example"
+_EXAMPLE_NAME: Final = "pals_example"
 _SCOPE_OR_THEOREM: Final = re.compile(
     r"^[ \t]*(?:(?P<open>namespace|section)(?:[ \t]+(?P<opened>\S+))?[ \t]*$"
     r"|(?P<close>end)(?:[ \t]+\S+)?[ \t]*$)"
@@ -160,11 +160,15 @@ def _name_example(source: str) -> _Renamed | None:
     if span is None:
         return None
     begin, end = span
+    name, suffix = _EXAMPLE_NAME, 1
+    while name in source:
+        name, suffix = f"{_EXAMPLE_NAME}_{suffix}", suffix + 1
+    declaration = f"theorem {name}"
     return _Renamed(
-        text=source[:begin] + _EXAMPLE_DECLARATION + source[end:],
+        text=source[:begin] + declaration + source[end:],
         start=len(source[:begin].encode("utf-8")),
         old_length=len(source[begin:end].encode("utf-8")),
-        new_length=len(_EXAMPLE_DECLARATION),
+        new_length=len(declaration),
     )
 
 

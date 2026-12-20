@@ -122,6 +122,7 @@ def test_both_languages_come_from_one_lean_run_with_no_inherited_secrets(
         ("-- é example\nnamespace A\nnoncomputable example : True := trivial\nend A",
          "A.pals_example"),
         ("lemma a : True := trivial\nexample : True := a", "pals_example"),
+        ("theorem pals_example : True := trivial\nexample : True := trivial", "pals_example_1"),
     ],
 )
 def test_a_final_example_is_named_in_the_copy_and_the_result_describes_the_source(
