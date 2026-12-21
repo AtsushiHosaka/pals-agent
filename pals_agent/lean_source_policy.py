@@ -256,6 +256,15 @@ def with_auditable_examples(source: str) -> str:
     return "".join(pieces)
 
 
+def final_example_span(source: str) -> tuple[int, int] | None:
+    """The keyword of the last ``example``, when no ``theorem`` or ``lemma`` follows it."""
+    masked = _masked_code(source)
+    examples = list(_EXAMPLE.finditer(masked))
+    if not examples or any(m.start() > examples[-1].start() for m in _THEOREM.finditer(masked)):
+        return None
+    return examples[-1].span()
+
+
 def statement_reference(source: str) -> str | None:
     """Return ``source`` with proofs as ``sorry`` and only self-evident commands kept.
 
